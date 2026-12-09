@@ -10,6 +10,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
@@ -17,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/polarismesh/polaris-go/api"
@@ -30,7 +32,10 @@ const (
 
 	// Polaris stores interface methods in VARCHAR(32). MCP notification method
 	// names can exceed that limit, so they are preserved in contract content.
-	maxContractInterfaceMethodRunes = 32
+	maxContractInterfaceMethodRunes    = 32
+	maxContractInterfacePathRunes      = 128
+	maxContractFeatureDescriptionRunes = 1024
+	maxContractFeatureContentBytes     = 65535
 )
 
 // CollectContract reads Tools, Resources, and Prompts from an initialized MCP
@@ -39,6 +44,15 @@ func CollectContract(
 	ctx context.Context,
 	connector trpcmcp.Connector,
 	config Config,
+) (*model.ServiceContract, error) {
+	return collectContract(ctx, connector, config, false)
+}
+
+func collectContract(
+	ctx context.Context,
+	connector trpcmcp.Connector,
+	config Config,
+	automatic bool,
 ) (*model.ServiceContract, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -56,9 +70,13 @@ func CollectContract(
 	if err != nil {
 		return nil, err
 	}
+	rawTools := contractRawTools(connector)
+	if automatic && capabilities.Tools != nil && rawTools == nil {
+		return nil, errors.New("automatic MCP contract reporting requires trpc-mcp-go with ListToolsRaw support")
+	}
 	ctx, cancel := context.WithTimeout(ctx, config.Timeout)
 	defer cancel()
-	features, err := collectFeatures(ctx, connector, capabilities)
+	features, err := collectFeatures(ctx, connector, capabilities, rawTools, automatic)
 	if err != nil {
 		return nil, err
 	}
@@ -66,6 +84,9 @@ func CollectContract(
 		return nil, err
 	}
 	interfaces, notifications := contractInterfaces(config, capabilities)
+	if len(interfaces) > 0 && utf8.RuneCountInString(interfaces[0].Path) > maxContractInterfacePathRunes {
+		return nil, fmt.Errorf("MCP contract endpoint path exceeds %d characters", maxContractInterfacePathRunes)
+	}
 	contract := &model.ServiceContract{
 		GetServiceContractRequest: model.GetServiceContractRequest{
 			Name:      mcpContractType,
@@ -226,39 +247,49 @@ func collectFeatures(
 	ctx context.Context,
 	connector trpcmcp.Connector,
 	capabilities trpcmcp.ServerCapabilities,
+	rawTools rawToolsLister,
+	requireCompleteLists bool,
 ) ([]*model.ServiceFeature, error) {
 	var features []*model.ServiceFeature
+	type featureKey struct {
+		kind model.ServiceFeatureType
+		name string
+	}
+	seen := make(map[featureKey]struct{})
+	addFeature := func(feature *model.ServiceFeature) error {
+		if len(features) == model.MaxServiceContractFeatures {
+			return fmt.Errorf("MCP server exposes more than %d contract features", model.MaxServiceContractFeatures)
+		}
+		if err := validateContractFeature(feature); err != nil {
+			return err
+		}
+		key := featureKey{kind: feature.Type, name: feature.Name}
+		if _, exists := seen[key]; exists {
+			return fmt.Errorf("duplicate MCP contract feature name %q for type %d", feature.Name, feature.Type)
+		}
+		seen[key] = struct{}{}
+		features = append(features, feature)
+		return nil
+	}
 	var toolsCursor trpcmcp.Cursor
 	toolsCursors := make(map[trpcmcp.Cursor]struct{})
 	for capabilities.Tools != nil {
 		request := &trpcmcp.ListToolsRequest{}
 		request.Params.Cursor = toolsCursor
-		result, err := connector.ListTools(ctx, request)
+		tools, nextCursor, err := listContractTools(ctx, connector, rawTools, request)
 		if err != nil {
 			return nil, fmt.Errorf("list MCP tools: %w", err)
 		}
-		if result == nil {
-			return nil, errors.New("list MCP tools returned an empty result")
-		}
-		for index := range result.Tools {
-			content, err := json.Marshal(result.Tools[index])
+		for _, declaration := range tools {
+			feature, err := toolContractFeature(declaration)
 			if err != nil {
 				return nil, err
 			}
-			features = append(features, &model.ServiceFeature{
-				ID:          "tool:" + result.Tools[index].Name,
-				Type:        model.ServiceFeatureTypeMCPTool,
-				Name:        result.Tools[index].Name,
-				Description: result.Tools[index].Description,
-				Content:     string(content),
-				Status:      model.ServiceFeatureEnabled,
-			})
-			if len(features) > model.MaxServiceContractFeatures {
-				return nil, fmt.Errorf("MCP server exposes more than %d contract features",
-					model.MaxServiceContractFeatures)
+			if err := addFeature(feature); err != nil {
+				return nil, err
 			}
 		}
-		next, done, err := nextPageCursor("tools", toolsCursor, result.NextCursor, toolsCursors)
+		next, done, err := nextPageCursor("tools", toolsCursor, nextCursor, toolsCursors)
 		if err != nil {
 			return nil, err
 		}
@@ -279,22 +310,23 @@ func collectFeatures(
 		if result == nil {
 			return nil, errors.New("list MCP resources returned an empty result")
 		}
+		if requireCompleteLists && result.Resources == nil {
+			return nil, errors.New("MCP resource catalog is missing its resources array")
+		}
 		for index := range result.Resources {
 			content, err := json.Marshal(result.Resources[index])
 			if err != nil {
 				return nil, err
 			}
-			features = append(features, &model.ServiceFeature{
+			if err := addFeature(&model.ServiceFeature{
 				ID:          "resource:" + result.Resources[index].URI,
 				Type:        model.ServiceFeatureTypeMCPResource,
 				Name:        result.Resources[index].Name,
 				Description: result.Resources[index].Description,
 				Content:     string(content),
 				Status:      model.ServiceFeatureEnabled,
-			})
-			if len(features) > model.MaxServiceContractFeatures {
-				return nil, fmt.Errorf("MCP server exposes more than %d contract features",
-					model.MaxServiceContractFeatures)
+			}); err != nil {
+				return nil, err
 			}
 		}
 		next, done, err := nextPageCursor(
@@ -323,22 +355,23 @@ func collectFeatures(
 		if result == nil {
 			return nil, errors.New("list MCP prompts returned an empty result")
 		}
+		if requireCompleteLists && result.Prompts == nil {
+			return nil, errors.New("MCP prompt catalog is missing its prompts array")
+		}
 		for index := range result.Prompts {
 			content, err := json.Marshal(result.Prompts[index])
 			if err != nil {
 				return nil, err
 			}
-			features = append(features, &model.ServiceFeature{
+			if err := addFeature(&model.ServiceFeature{
 				ID:          "prompt:" + result.Prompts[index].Name,
 				Type:        model.ServiceFeatureTypeMCPPrompt,
 				Name:        result.Prompts[index].Name,
 				Description: result.Prompts[index].Description,
 				Content:     string(content),
 				Status:      model.ServiceFeatureEnabled,
-			})
-			if len(features) > model.MaxServiceContractFeatures {
-				return nil, fmt.Errorf("MCP server exposes more than %d contract features",
-					model.MaxServiceContractFeatures)
+			}); err != nil {
+				return nil, err
 			}
 		}
 		next, done, err := nextPageCursor(
@@ -356,12 +389,124 @@ func collectFeatures(
 		promptsCursor = next
 	}
 	sort.Slice(features, func(i, j int) bool {
-		if features[i].Type == features[j].Type {
+		if features[i].Type != features[j].Type {
+			return features[i].Type < features[j].Type
+		}
+		if features[i].ID != features[j].ID {
 			return features[i].ID < features[j].ID
 		}
-		return features[i].Type < features[j].Type
+		return features[i].Name < features[j].Name
 	})
 	return features, nil
+}
+
+func listContractTools(
+	ctx context.Context,
+	connector trpcmcp.Connector,
+	rawTools rawToolsLister,
+	request *trpcmcp.ListToolsRequest,
+) ([]json.RawMessage, trpcmcp.Cursor, error) {
+	if rawTools != nil {
+		response, err := rawTools.ListToolsRaw(ctx, request)
+		if err != nil {
+			return nil, "", err
+		}
+		var page struct {
+			Tools      []json.RawMessage `json:"tools"`
+			NextCursor trpcmcp.Cursor    `json:"nextCursor"`
+		}
+		if err := json.Unmarshal(response, &page); err != nil {
+			return nil, "", fmt.Errorf("decode MCP tool catalog: %w", err)
+		}
+		if page.Tools == nil {
+			return nil, "", errors.New("MCP tool catalog is missing its tools array")
+		}
+		return page.Tools, page.NextCursor, nil
+	}
+
+	result, err := connector.ListTools(ctx, request)
+	if err != nil {
+		return nil, "", err
+	}
+	if result == nil {
+		return nil, "", errors.New("MCP tool catalog returned an empty result")
+	}
+	tools := make([]json.RawMessage, 0, len(result.Tools))
+	for _, tool := range result.Tools {
+		// External connectors can provide the original schemas alongside a typed tool.
+		encoded, err := json.Marshal(tool)
+		if err != nil {
+			return nil, "", err
+		}
+		if len(tool.RawInputSchema) > 0 || len(tool.RawOutputSchema) > 0 {
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(encoded, &fields); err != nil {
+				return nil, "", err
+			}
+			if len(tool.RawInputSchema) > 0 {
+				fields["inputSchema"] = tool.RawInputSchema
+			}
+			if len(tool.RawOutputSchema) > 0 {
+				fields["outputSchema"] = tool.RawOutputSchema
+			}
+			encoded, err = json.Marshal(fields)
+			if err != nil {
+				return nil, "", err
+			}
+		}
+		tools = append(tools, encoded)
+	}
+	return tools, result.NextCursor, nil
+}
+
+func toolContractFeature(declaration json.RawMessage) (*model.ServiceFeature, error) {
+	decoder := json.NewDecoder(bytes.NewReader(declaration))
+	decoder.UseNumber()
+	var fields map[string]interface{}
+	if err := decoder.Decode(&fields); err != nil {
+		return nil, fmt.Errorf("decode MCP tool declaration: %w", err)
+	}
+	name, ok := fields["name"].(string)
+	if !ok || strings.TrimSpace(name) == "" {
+		return nil, errors.New("MCP tool declaration is missing its name")
+	}
+	var description string
+	if value, exists := fields["description"]; exists {
+		description, ok = value.(string)
+		if !ok {
+			return nil, fmt.Errorf("MCP tool %q description must be a string", name)
+		}
+	}
+	content, err := json.Marshal(fields)
+	if err != nil {
+		return nil, fmt.Errorf("encode MCP tool %q: %w", name, err)
+	}
+	return &model.ServiceFeature{
+		ID:          "tool:" + name,
+		Type:        model.ServiceFeatureTypeMCPTool,
+		Name:        name,
+		Description: description,
+		Content:     string(content),
+		Status:      model.ServiceFeatureEnabled,
+	}, nil
+}
+
+func validateContractFeature(feature *model.ServiceFeature) error {
+	if strings.TrimSpace(feature.Name) == "" {
+		return fmt.Errorf("MCP contract feature of type %d is missing its name", feature.Type)
+	}
+	if utf8.RuneCountInString(feature.Name) > model.MaxMetadataKeyRunes {
+		return fmt.Errorf("MCP contract feature name exceeds %d characters", model.MaxMetadataKeyRunes)
+	}
+	if utf8.RuneCountInString(feature.Description) > maxContractFeatureDescriptionRunes {
+		return fmt.Errorf("MCP contract feature %q description exceeds %d characters",
+			feature.Name, maxContractFeatureDescriptionRunes)
+	}
+	if len(feature.Content) > maxContractFeatureContentBytes {
+		return fmt.Errorf("MCP contract feature %q content exceeds %d bytes",
+			feature.Name, maxContractFeatureContentBytes)
+	}
+	return nil
 }
 
 func nextPageCursor(

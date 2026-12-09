@@ -276,17 +276,29 @@ types into the root package or `polaris-go`.
 
 - `PrepareServer` builds and validates `mcp-server-name`,
   `mcp-protocol-version`, and the transport-specific endpoint path.
-- `CollectContract` reads only the initialized server's declared Tools,
-  Resources, and Prompts capabilities and reports contract
-  type `mcp`, feature types `101/102/103`, request methods, and notification
-  metadata. Contract reporting uses `ProviderAPI.ReportServiceContract`; queries use
-  `ConsumerAPI.GetServiceContract`. Reporting defaults to fail-fast and can use
-  `warn` for an explicit best-effort mode.
+- `PreparedServer.WrapRegistry` connects to the local MCP route after instance
+  registration, then reports the startup catalog of Tools, Resources, and
+  Prompts to Polaris. Use `PrepareRegistryConfig` for one static endpoint,
+  enable `provider.reportServiceContractEnable` before creating the SDK context,
+  and start the MCP listener before calling `Register`. An empty catalog leaves
+  the stored contract intact.
+- The default `fail-fast` policy attempts to deregister the instance and
+  returns the error when collection or reporting fails. The example uses
+  `warn`, which logs the failure and keeps the instance available. One instance
+  per service and contract version can report the shared catalog.
+- `CollectContract` also reads the declared capabilities for manual reporting.
+  The contract type is `mcp`, with feature types `101/102/103` for Tools,
+  Resources, and Prompts. Report through `ProviderAPI.ReportServiceContract`
+  and query through `ConsumerAPI.GetServiceContract`.
 - `NewClient` supports SSE and Streamable HTTP; `NewStdioClient` keeps stdio
   local and never creates a network instance.
 - `Pool` and `Watcher` maintain one initialized client per healthy instance,
   detect endpoint/path/protocol replacements, and report call results as
   `InstanceTypeMCP`.
+
+Automatic reporting requires a `trpc-mcp-go` build with `Client.ListToolsRaw`,
+the concurrent initialization fix, and the legacy SSE disconnect fix.
+See the [MCP example](examples/mcp/README.md) for local testing.
 
 Adapter clients retain initialization capabilities. External connectors must
 implement `ServerCapabilitiesProvider` or supply the actual initialization

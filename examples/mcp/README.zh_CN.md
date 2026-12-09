@@ -6,9 +6,8 @@
 链路：
 
 ```text
-MCP Server -> PrepareServer -> mcp-server-name / protocol / path
-           -> CollectContract + ReportContract -> MCP Service Contract
-           -> go-naming-polarismesh
+MCP Server -> WrapRegistry -> 注册实例和 MCP metadata
+                         -> 读取本机 MCP 目录 -> 上报 Service Contract
 
 Agent      -> Polaris Discover -> 健康 MCP 实例 -> 官方 MCP 工具
            -> LLM Agent -> A2A Server -> 北极星 AI_AGENT 注册
@@ -18,6 +17,7 @@ Agent      -> Polaris Discover -> 健康 MCP 实例 -> 官方 MCP 工具
 
 - Go 1.21 或更新版本。
 - 支持 MCP Service Contract 的北极星环境。
+- 自动上报需要带 `Client.ListToolsRaw`、并发握手和旧版 SSE 断连修复的 `trpc-mcp-go`。
 - 一个 OpenAI 兼容的模型服务。
 
 ```bash
@@ -32,6 +32,20 @@ export OPENAI_BASE_URL=https://your-openai-compatible-endpoint/v1
 
 ```bash
 go run ./examples/mcp/server
+```
+
+目前依赖的 `v0.0.20` 缺少自动上报所需的修复，示例会记录告警并继续注册。
+联调上报时，在适配仓根目录执行下面的命令，通过临时 Go 模块文件使用已打补丁的
+`trpc-mcp-go`。把第一行的路径改成你的本地 SDK 路径。
+
+```bash
+MCP_SDK=/path/to/trpc-mcp-go
+MCP_MOD_DIR="$(mktemp -d)"
+cp go.mod "$MCP_MOD_DIR/adapter.mod"
+cp go.sum "$MCP_MOD_DIR/adapter.sum"
+GOWORK=off go mod edit -modfile="$MCP_MOD_DIR/adapter.mod" \
+  -replace="trpc.group/trpc-go/trpc-mcp-go=$MCP_SDK"
+GOWORK=off go run -modfile="$MCP_MOD_DIR/adapter.mod" ./examples/mcp/server
 ```
 
 它暴露两个工具：
@@ -70,7 +84,8 @@ mcp-protocol-version
 mcp-endpoint-path
 ```
 
-同时上报 type 为 `mcp` 的真实 Service Contract。Agent 使用适配层
+实例注册成功后，包装器读取本机 MCP 目录并上报 type 为 `mcp` 的 Service Contract。
+Agent 使用适配层
 `mcp.Pool` 和 `ConsumerAPI` 发现健康实例；示例 ToolSet 从真实 MCP endpoint
 读取工具声明，并通过 Pool 执行每次工具调用。这样服务发现、健康过滤、调用
 上报和连接生命周期都不需要进入模型提示词。

@@ -2,10 +2,14 @@ English | [Chinese](test.zh_CN.md)
 
 # MCP Metadata, Service Contract, Discovery and Pool
 
-## Test Function
+## Tests
 
-`TestMCPMetadataContractDiscoveryAndPool` in
-[e2e_test.go](e2e_test.go).
+- `TestMCPMetadataContractDiscoveryAndPool` verifies registration, contract
+  reporting and lookup, discovery, and tool calls.
+- `TestMCPContractLifecycle` verifies same-version updates, empty catalogs,
+  version isolation, and instance deregistration.
+
+See [e2e_test.go](e2e_test.go).
 
 ## Processes
 
@@ -24,13 +28,13 @@ cleanup can be asserted deterministically.
 | Resource | Value |
 | --- | --- |
 | Namespace | `go-agent-naming-e2e` by default |
-| Service | `gan-e2e-<run-id>-mcp` |
+| Service | `gan-e2e-<run-id>-mcp`, `gan-e2e-<run-id>-mcp-lifecycle` |
 | Type | `MCP_SERVER` |
-| Instances | 1 healthy instance |
+| Instances | One in the discovery test, several over the lifecycle test |
 | Instance host | `127.0.0.1` |
 | Business port | Random loopback MCP port |
 | Instance protocol | `mcp-streamable-http` |
-| Instance version | `1.0.0` |
+| Instance version | `1.0.0`, `2.0.0` |
 | Metadata | `mcp-server-name`, `mcp-protocol-version`, `mcp-endpoint-path` |
 | Endpoint path | `/mcp` |
 | Service Contract | Type `mcp`, with interfaces and content digest |
@@ -38,20 +42,16 @@ cleanup can be asserted deterministically.
 ## Call Relationship
 
 ```text
-test MCP server ──► local MCP listener
-        │
-        ├─► MCP initialize / ListTools ─► CollectContract
-        │                                      │
-        │                                      ▼
-        │                              ProviderAPI.ReportServiceContract
-        │
-        └─► go-naming-polarismesh ─► Polaris MCP instance
+test MCP server ─► start local MCP listener
+        └─► WrapRegistry.Register ─► register MCP instance in Polaris
+                                 └─► read local catalog ─► report contract
 
 test ConsumerAPI / MCP Pool
         │
         ├─► Polaris Discover ─► MCP instance ─► tools/call(echo)
         │
-        └─► ConsumerAPI.GetServiceContract ─► verify contract type/digest/interfaces
+        └─► ConsumerAPI.GetServiceContract ─► verify content, digest, and interfaces
+test Console HTTP ─► read stored features by contract ID
 ```
 
 The Pool independently discovers the MCP instance and calls the native
@@ -65,19 +65,16 @@ real `ProviderAPI.ReportServiceContract` path is exercised.
 
 ### [case 1.1 metadata and registration]
 
-Operation: ensure the MCP_SERVER service, prepare server metadata, install the
-metadata provider, and register the MCP instance.
+The test creates an MCP_SERVER service, configures a static endpoint through
+`PrepareRegistryConfig`, and registers the instance through `WrapRegistry`.
 
 Expected: one healthy instance is visible with the MCP service name, protocol
 version, endpoint path, and `mcp-streamable-http` protocol.
 
 ### [case 1.2 Contract collection and reporting]
 
-Operation: connect to the real MCP endpoint, initialize the session, list
-declared capabilities, collect the contract, and report it through
-`ProviderAPI`.
-
-Expected: the reported contract has type `mcp` and a non-empty content digest.
+The wrapper connects to the local MCP route after registration, lists Tools,
+Resources, and Prompts, and reports a contract of type `mcp` through `ProviderAPI`.
 
 ### [case 1.3 Pool discovery and Tool call]
 
@@ -88,10 +85,18 @@ Expected: the tool result contains `mcp|<service>|integration`.
 
 ### [case 1.4 Contract query]
 
-Operation: query the contract through `ConsumerAPI.GetServiceContract`.
+The SDK returns the content, SHA-1 digest, and interfaces. The Console
+returns the `echo`, `guide`, and `summary` features by contract ID.
 
-Expected: the returned contract has type `mcp`, a non-empty digest, and at
-least one interface.
+### Contract lifecycle
+
+- Deregister the instance, wait for it to disappear from SDK discovery, and
+  verify the contract is still queryable.
+- Register the same service and version with a changed tool. Verify the same
+  contract ID has the new digest and feature list.
+- Register the same version with an empty catalog and verify the stored digest
+  and revision stay the same.
+- Report version `2.0.0` and query both versions by their own contract keys.
 
 ## Verification
 
@@ -106,15 +111,17 @@ The test asserts:
 
 ## Cleanup
 
-The MCP registry is deregistered, the HTTP server is shut down, the metadata
-provider is removed, and the MCP service and contracts are deleted in
-`t.Cleanup`. The shared namespace is retained.
+`t.Cleanup` deregisters the instances, shuts down HTTP, and removes the
+test-owned contracts and services. The shared namespace remains available.
+Retained mode runs the discovery test and defers its cleanup until signalled.
 
 ## Run
 
+Prepare the temporary module file with the patched SDK as shown in the
+[MCP example](../../examples/mcp/README.md). Run from the adapter repository:
+
 ```bash
-make -C integration build
-POLARIS_SERVER=your-polaris-host \
-  "integration/bin/$(go env GOOS)-$(go env GOARCH)/mcp.test" \
-  -test.count=1 -test.v -test.timeout=10m
+GOWORK=off POLARIS_SERVER=your-polaris-host \
+  go test -modfile="$MCP_MOD_DIR/adapter.mod" -tags=integration \
+  -count=1 -v -timeout=10m ./integration/mcp
 ```

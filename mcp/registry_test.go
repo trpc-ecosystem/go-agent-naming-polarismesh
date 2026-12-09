@@ -1,0 +1,294 @@
+/*
+ * Tencent is pleased to support the open source community by making
+ * trpc-agent-naming-polarismesh available.
+ *
+ * Copyright (C) 2026 Tencent. All rights reserved.
+ *
+ * trpc-agent-naming-polarismesh is licensed under the Apache License Version 2.0.
+ */
+
+package mcp
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/polarismesh/polaris-go/api"
+	polarisconfig "github.com/polarismesh/polaris-go/pkg/config"
+	"github.com/polarismesh/polaris-go/pkg/model"
+	polarissdk "github.com/polarismesh/polaris-go/pkg/sdk"
+	"github.com/stretchr/testify/require"
+	trpcmcp "trpc.group/trpc-go/trpc-mcp-go"
+	polarisregistry "trpc.group/trpc-go/trpc-naming-polarismesh/registry"
+)
+
+func TestWrapRegistryStartup(t *testing.T) {
+	registerErr := errors.New("register failed")
+	reportErr := errors.New("report failed")
+	cleanupErr := errors.New("rollback failed")
+	tests := []struct {
+		name              string
+		policy            string
+		transport         Transport
+		disabled          bool
+		heartbeatOnly     bool
+		stdio             bool
+		empty             bool
+		cancelled         bool
+		badResponse       bool
+		cancelOnList      bool
+		registerErr       error
+		reportErr         error
+		deregisterErr     error
+		wantReport        bool
+		wantCollect       bool
+		wantRollback      bool
+		wantTerminate     bool
+		wantErr           error
+		wantErrorContains string
+		legacySDK         bool
+	}{
+		{name: "reports once", wantCollect: true, wantReport: true},
+		{name: "reports through a stateful session", transport: TransportStreamableHTTP,
+			wantCollect: true, wantReport: true, wantTerminate: true},
+		{name: "reports through legacy SSE", transport: TransportSSE, wantCollect: true, wantReport: true},
+		{name: "SDK switch is off", disabled: true},
+		{name: "warn with SDK pending release", legacySDK: true, policy: ContractReportWarn},
+		{name: "fail fast with SDK pending release", legacySDK: true, wantRollback: true,
+			wantErrorContains: "ListToolsRaw support"},
+		{name: "heartbeat only", heartbeatOnly: true},
+		{name: "stdio", stdio: true, heartbeatOnly: true},
+		{name: "registration fails", registerErr: registerErr, wantErr: registerErr},
+		{name: "empty directory", empty: true, wantCollect: true},
+		{name: "cancelled before collect", cancelled: true, wantRollback: true, wantErr: context.Canceled},
+		{name: "session cleaned up after cancellation", transport: TransportStreamableHTTP, cancelOnList: true,
+			wantCollect: true, wantRollback: true, wantTerminate: true, wantErrorContains: "list MCP tools"},
+		{name: "warn on bad response", policy: ContractReportWarn, badResponse: true, wantCollect: true},
+		{name: "fail fast on bad response", badResponse: true, wantCollect: true, wantRollback: true,
+			wantErrorContains: "list MCP tools"},
+		{name: "warn on report failure", policy: ContractReportWarn, reportErr: reportErr,
+			wantCollect: true, wantReport: true},
+		{name: "fail fast on report failure", reportErr: reportErr,
+			wantCollect: true, wantReport: true, wantRollback: true, wantErr: reportErr},
+		{name: "returns report and rollback errors", reportErr: reportErr, deregisterErr: cleanupErr,
+			wantCollect: true, wantReport: true, wantRollback: true, wantErr: reportErr},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if test.legacySDK && sdkSupportsRawTools() {
+				t.Skip("requires the published SDK without ListToolsRaw")
+			}
+			if !test.legacySDK && (test.wantCollect || test.cancelled) && !sdkSupportsRawTools() {
+				t.Skip("requires the SDK development branch with ListToolsRaw")
+			}
+			cfg := testConfig()
+			cfg.ContractReportPolicy = test.policy
+			cfg.EndpointPath = "/external/mcp"
+			cfg.Timeout = time.Second
+			if test.transport == TransportSSE {
+				cfg.Transport = TransportSSE
+				cfg.ProtocolVersion = trpcmcp.ProtocolVersion_2024_11_05
+			}
+			registryConfig := &polarisregistry.Config{
+				Namespace: cfg.Namespace, ServiceName: cfg.Service, EnableRegister: true, DisableHealthCheck: true,
+			}
+			registryConfig, err := PrepareRegistryConfig(*registryConfig, cfg)
+			require.NoError(t, err)
+			if test.heartbeatOnly {
+				registryConfig.EnableRegister = false
+			}
+			if test.disabled {
+				registryConfig.BindAddress = registryConfig.Endpoints[0].Address
+				registryConfig.Endpoints = nil
+			}
+			if test.stdio {
+				cfg.Transport, cfg.Host, cfg.Port, cfg.EndpointPath = TransportStdio, "", 0, ""
+			}
+			prepared, err := PrepareServer(context.Background(), cfg)
+			require.NoError(t, err)
+			provider := newContractRegistryProvider(!test.disabled)
+			provider.registerErr, provider.reportErr, provider.deregisterErr = test.registerErr, test.reportErr, test.deregisterErr
+			base, err := polarisregistry.NewRegistry(provider, registryConfig)
+			require.NoError(t, err)
+
+			localPath := "/internal/mcp"
+			var handler http.Handler
+			if cfg.Transport == TransportSSE {
+				server := trpcmcp.NewSSEServer(cfg.Service, cfg.ServerVersion, trpcmcp.WithBasePath("/internal"))
+				server.RegisterTool(trpcmcp.NewTool("sample"), func(context.Context, *trpcmcp.CallToolRequest) (*trpcmcp.CallToolResult, error) {
+					return trpcmcp.NewTextResult("sample"), nil
+				})
+				handler = server
+				localPath = "/internal/sse"
+			} else {
+				server := trpcmcp.NewServer(cfg.Service, cfg.ServerVersion, trpcmcp.WithServerPath(localPath),
+					trpcmcp.WithStatelessMode(!test.wantTerminate), trpcmcp.WithPostSSEEnabled(false))
+				if !test.empty {
+					server.RegisterTool(trpcmcp.NewTool("sample"), nil)
+				}
+				handler = server.Handler()
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
+			defer cancel()
+			var requests atomic.Int32
+			var terminated atomic.Int32
+			var requestedBeforeRegister atomic.Bool
+			httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				sequence := requests.Add(1)
+				if !provider.registered.Load() {
+					requestedBeforeRegister.Store(true)
+				}
+				if r.Method == http.MethodDelete {
+					terminated.Add(1)
+				}
+				if test.cancelOnList && sequence == 3 {
+					cancel()
+					return
+				}
+				if test.badResponse && sequence > 2 {
+					http.Error(w, "catalog unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				handler.ServeHTTP(w, r)
+			}))
+			t.Cleanup(httpServer.Close)
+
+			if test.cancelled {
+				cancel()
+			}
+			localEndpoint := httpServer.URL + localPath
+			if test.disabled {
+				localEndpoint = ""
+			}
+			registry, err := prepared.WrapRegistry(ctx, base, localEndpoint)
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				provider.deregisterErr = nil
+				require.NoError(t, registry.Deregister(cfg.Service))
+			})
+			err = registry.Register(cfg.Service)
+			switch {
+			case test.wantErr != nil:
+				require.ErrorIs(t, err, test.wantErr)
+			case test.wantErrorContains != "":
+				require.ErrorContains(t, err, test.wantErrorContains)
+			default:
+				require.NoError(t, err)
+			}
+			if test.deregisterErr != nil {
+				require.ErrorContains(t, err, cleanupErr.Error())
+			}
+			require.Equal(t, test.wantCollect, requests.Load() > 0)
+			if test.wantTerminate {
+				require.EqualValues(t, 1, terminated.Load())
+			} else {
+				require.Zero(t, terminated.Load())
+			}
+			require.False(t, requestedBeforeRegister.Load())
+			require.Equal(t, test.wantReport, len(provider.reports) > 0)
+			require.Equal(t, test.wantRollback, provider.deregisters > 0)
+			if test.wantReport {
+				require.Len(t, provider.reports, 1)
+				contract := provider.reports[0]
+				require.Equal(t, cfg.Namespace, contract.Namespace)
+				require.Equal(t, cfg.Service, contract.Service)
+				require.Equal(t, "mcp", contract.Type)
+				require.Contains(t, contract.Content, "/external/mcp")
+				require.Less(t, *contract.Timeout, 800*time.Millisecond)
+				require.Positive(t, *contract.Timeout)
+				require.Zero(t, *contract.RetryCount)
+				if test.reportErr == nil {
+					require.ErrorContains(t, registry.Register(cfg.Service), "already has registered instances")
+					require.Len(t, provider.reports, 1)
+				}
+			}
+		})
+	}
+}
+
+func TestWrapRegistryValidatesStaticEndpoint(t *testing.T) {
+	cfg := testConfig()
+	prepared, err := PrepareServer(context.Background(), cfg)
+	require.NoError(t, err)
+	for _, test := range []struct {
+		name   string
+		mutate func(*polarisregistry.Config)
+	}{
+		{name: "namespace", mutate: func(c *polarisregistry.Config) { c.Namespace = "other" }},
+		{name: "service", mutate: func(c *polarisregistry.Config) { c.ServiceName = "other" }},
+		{name: "transport", mutate: func(c *polarisregistry.Config) { c.Endpoints[0].Protocol = string(TransportSSE) }},
+		{name: "version", mutate: func(c *polarisregistry.Config) { c.Endpoints[0].Version = "2.0.0" }},
+		{name: "path", mutate: func(c *polarisregistry.Config) {
+			c.Endpoints[0].Metadata[model.MCPMetadataKeyEndpointPath] = "/other"
+		}},
+		{name: "address", mutate: func(c *polarisregistry.Config) { c.Endpoints[0].Address = "127.0.0.1:19090" }},
+		{name: "dynamic mode", mutate: func(c *polarisregistry.Config) { c.Endpoints = nil }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			registryConfig, err := PrepareRegistryConfig(polarisregistry.Config{
+				Namespace: cfg.Namespace, ServiceName: cfg.Service, EnableRegister: true, DisableHealthCheck: true,
+			}, cfg)
+			require.NoError(t, err)
+			test.mutate(registryConfig)
+			base, err := polarisregistry.NewRegistry(newContractRegistryProvider(true), registryConfig)
+			require.NoError(t, err)
+			_, err = prepared.WrapRegistry(context.Background(), base, "http://127.0.0.1:9000/local")
+			require.Error(t, err)
+		})
+	}
+}
+
+type contractRegistryProvider struct {
+	api.ProviderAPI
+	sdk           api.SDKContext
+	registered    atomic.Bool
+	reports       []*model.ServiceContract
+	deregisters   int
+	registerErr   error
+	reportErr     error
+	deregisterErr error
+}
+
+func newContractRegistryProvider(enabled bool) *contractRegistryProvider {
+	cfg := polarisconfig.NewDefaultConfiguration(nil)
+	cfg.GetProvider().SetReportServiceContractEnable(enabled)
+	return &contractRegistryProvider{sdk: contractRegistrySDK{cfg: cfg}}
+}
+
+func (p *contractRegistryProvider) SDKContext() api.SDKContext { return p.sdk }
+
+func (p *contractRegistryProvider) Register(*api.InstanceRegisterRequest) (*model.InstanceRegisterResponse, error) {
+	if p.registerErr != nil {
+		return nil, p.registerErr
+	}
+	p.registered.Store(true)
+	return &model.InstanceRegisterResponse{InstanceID: "mcp-1"}, nil
+}
+
+func (p *contractRegistryProvider) ReportServiceContract(req *api.ReportServiceContractRequest) (*model.ReportServiceContractResponse, error) {
+	p.reports = append(p.reports, req.ServiceContract)
+	return &model.ReportServiceContractResponse{}, p.reportErr
+}
+
+func (p *contractRegistryProvider) Deregister(*api.InstanceDeRegisterRequest) error {
+	p.deregisters++
+	if p.deregisterErr != nil {
+		return p.deregisterErr
+	}
+	p.registered.Store(false)
+	return nil
+}
+
+type contractRegistrySDK struct {
+	api.SDKContext
+	cfg polarisconfig.Configuration
+}
+
+func (s contractRegistrySDK) GetConfig() polarisconfig.Configuration { return s.cfg }
+
+func (s contractRegistrySDK) GetValueContext() polarissdk.ValueContext { return nil }

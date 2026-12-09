@@ -38,22 +38,27 @@ func TestRealClientCollectsOnlyDeclaredContractCapabilities(t *testing.T) {
 		features     int
 		fail         bool
 		missing      bool
+		missingArray bool
 	}{
 		{"tools", trpcmcp.ServerCapabilities{Tools: &trpcmcp.ToolsCapability{}},
-			[]string{trpcmcp.MethodToolsList}, []string{trpcmcp.MethodToolsList, trpcmcp.MethodToolsCall}, 1, false, false},
+			[]string{trpcmcp.MethodToolsList}, []string{trpcmcp.MethodToolsList, trpcmcp.MethodToolsCall}, 1, false, false, false},
 		{"resources", trpcmcp.ServerCapabilities{Resources: &trpcmcp.ResourcesCapability{}},
-			[]string{trpcmcp.MethodResourcesList}, []string{trpcmcp.MethodResourcesList, trpcmcp.MethodResourcesRead, trpcmcp.MethodResourcesTemplatesList}, 1, false, false},
+			[]string{trpcmcp.MethodResourcesList}, []string{trpcmcp.MethodResourcesList, trpcmcp.MethodResourcesRead, trpcmcp.MethodResourcesTemplatesList}, 1, false, false, false},
 		{"prompts", trpcmcp.ServerCapabilities{Prompts: &trpcmcp.PromptsCapability{}},
-			[]string{trpcmcp.MethodPromptsList}, []string{trpcmcp.MethodPromptsList, trpcmcp.MethodPromptsGet}, 1, false, false},
+			[]string{trpcmcp.MethodPromptsList}, []string{trpcmcp.MethodPromptsList, trpcmcp.MethodPromptsGet}, 1, false, false, false},
 		{"all", all, []string{trpcmcp.MethodToolsList, trpcmcp.MethodResourcesList, trpcmcp.MethodPromptsList},
 			[]string{trpcmcp.MethodToolsList, trpcmcp.MethodToolsCall, trpcmcp.MethodResourcesList,
 				trpcmcp.MethodResourcesRead, trpcmcp.MethodResourcesTemplatesList, trpcmcp.MethodPromptsList,
-				trpcmcp.MethodPromptsGet, "notifications/tools/list_changed"}, 3, false, false},
-		{"no capabilities", trpcmcp.ServerCapabilities{}, nil, nil, 0, false, false},
+				trpcmcp.MethodPromptsGet, "notifications/tools/list_changed"}, 3, false, false, false},
+		{"no capabilities", trpcmcp.ServerCapabilities{}, nil, nil, 0, false, false, false},
 		{"declared capability error", trpcmcp.ServerCapabilities{Tools: &trpcmcp.ToolsCapability{}},
-			[]string{trpcmcp.MethodToolsList}, nil, 0, true, false},
+			[]string{trpcmcp.MethodToolsList}, nil, 0, true, false, false},
 		{"declared capability missing", trpcmcp.ServerCapabilities{Tools: &trpcmcp.ToolsCapability{}},
-			[]string{trpcmcp.MethodToolsList}, nil, 0, true, true},
+			[]string{trpcmcp.MethodToolsList}, nil, 0, true, true, false},
+		{"resources array missing", trpcmcp.ServerCapabilities{Resources: &trpcmcp.ResourcesCapability{}},
+			[]string{trpcmcp.MethodResourcesList}, nil, 0, true, false, true},
+		{"prompts array missing", trpcmcp.ServerCapabilities{Prompts: &trpcmcp.PromptsCapability{}},
+			[]string{trpcmcp.MethodPromptsList}, nil, 0, true, false, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			cfg := testConfig()
@@ -92,6 +97,8 @@ func TestRealClientCollectsOnlyDeclaredContractCapabilities(t *testing.T) {
 					lists = append(lists, request.Method)
 					mu.Unlock()
 					switch {
+					case test.missingArray:
+						response["result"] = map[string]any{}
 					case test.missing:
 						response["error"] = map[string]any{"code": -32601, "message": "Method not found"}
 					case test.fail:
@@ -115,7 +122,7 @@ func TestRealClientCollectsOnlyDeclaredContractCapabilities(t *testing.T) {
 			connector, err := NewClient(context.Background(), cfg, server.URL+"/mcp")
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, connector.Close()) })
-			contract, err := CollectContract(context.Background(), connector, cfg)
+			contract, err := collectContract(context.Background(), connector, cfg, test.missingArray)
 			mu.Lock()
 			observed := append([]string(nil), lists...)
 			count := initialized
@@ -123,9 +130,12 @@ func TestRealClientCollectsOnlyDeclaredContractCapabilities(t *testing.T) {
 			require.Equal(t, test.lists, observed)
 			require.Equal(t, 1, count, "initialization must notify exactly once")
 			if test.fail {
-				if test.missing {
+				switch {
+				case test.missingArray:
+					require.ErrorContains(t, err, "catalog is missing its")
+				case test.missing:
 					require.ErrorContains(t, err, "Method not found")
-				} else {
+				default:
 					require.ErrorContains(t, err, "permission denied")
 				}
 				require.Nil(t, contract)

@@ -6,9 +6,8 @@ This example follows the official `trpc-agent-go` MCP tool demo and adds the
 Polaris AI Registry path:
 
 ```text
-MCP Server -> PrepareServer -> mcp-server-name / protocol / path
-           -> CollectContract + ReportContract -> MCP Service Contract
-           -> go-naming-polarismesh
+MCP Server -> WrapRegistry -> register instance and MCP metadata
+                         -> read local catalog -> report Service Contract
 
 Agent      -> Polaris Discover -> healthy MCP instance -> official MCP tools
            -> LLM Agent -> A2A Server -> Polaris AI_AGENT registration
@@ -18,6 +17,8 @@ Agent      -> Polaris Discover -> healthy MCP instance -> official MCP tools
 
 - Go 1.21+.
 - A Polaris deployment with MCP Service Contract support.
+- Automatic reporting requires a `trpc-mcp-go` build with `Client.ListToolsRaw`,
+  the concurrent initialization fix, and the legacy SSE disconnect fix.
 - An OpenAI-compatible model endpoint.
 
 ```bash
@@ -32,6 +33,21 @@ Terminal 1 starts the MCP server:
 
 ```bash
 go run ./examples/mcp/server
+```
+
+The pinned `v0.0.20` lacks those changes. With that version, the example logs a
+warning and keeps the instance registered. To test reporting, run the example
+with a temporary Go module file from the adapter repository root. Replace the
+first path with your patched SDK checkout.
+
+```bash
+MCP_SDK=/path/to/trpc-mcp-go
+MCP_MOD_DIR="$(mktemp -d)"
+cp go.mod "$MCP_MOD_DIR/adapter.mod"
+cp go.sum "$MCP_MOD_DIR/adapter.sum"
+GOWORK=off go mod edit -modfile="$MCP_MOD_DIR/adapter.mod" \
+  -replace="trpc.group/trpc-go/trpc-mcp-go=$MCP_SDK"
+GOWORK=off go run -modfile="$MCP_MOD_DIR/adapter.mod" ./examples/mcp/server
 ```
 
 It exposes:
@@ -70,7 +86,8 @@ mcp-protocol-version
 mcp-endpoint-path
 ```
 
-It also reports a real Service Contract whose type is `mcp`. The Agent creates
+After registration, the wrapper reads the local MCP catalog and reports a
+Service Contract whose type is `mcp`. The Agent creates
 an adapter `mcp.Pool` with a `ConsumerAPI`; the example ToolSet discovers a
 healthy instance, reads the tool declarations from the native MCP endpoint, and
 routes every tool call through the Pool. This keeps discovery, health

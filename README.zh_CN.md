@@ -246,16 +246,24 @@ SDK Context 也会将 Skill message/download 超时对齐到 `PolarisRequestTime
 
 - `PrepareServer` 构建并校验 `mcp-server-name`、`mcp-protocol-version`
   和 transport endpoint path。
-- `CollectContract` 仅采集初始化响应中声明的 Tools、Resources、Prompts 能力，
-  上报 contract type `mcp`、
-  feature type `101/102/103`、request method 和 notification metadata。Contract
-  上报使用 `ProviderAPI.ReportServiceContract`，查询使用
-  `ConsumerAPI.GetServiceContract`。上报默认 fail-fast，也可显式配置 `warn`
-  进入 best-effort 模式。
+- `PreparedServer.WrapRegistry` 在实例注册成功后连接本机 MCP 路由，采集启动时的
+  Tools、Resources 和 Prompts，再写入北极星。用 `PrepareRegistryConfig` 配置单个
+  静态 endpoint，在创建 SDKContext 前开启 `provider.reportServiceContractEnable`，
+  并在调用 `Register` 前启动 MCP 监听。空目录会跳过上报，保留已有契约。
+- `fail-fast` 是默认策略。采集或上报出错时，包装器尝试反注册实例，再把错误交给
+  启动入口。示例使用 `warn`，记录失败并继续服务。同一服务的同一个契约版本由一个
+  实例上报即可。
+- `CollectContract` 也可以手动读取服务器声明的能力。契约类型为 `mcp`，Tool、
+  Resource、Prompt 对应 Feature 类型 `101/102/103`。通过
+  `ProviderAPI.ReportServiceContract` 上报，通过 `ConsumerAPI.GetServiceContract` 查询。
 - `NewClient` 支持 SSE 与 Streamable HTTP；`NewStdioClient` 只做本地连接，
   不注册网络实例。
 - `Pool`/`Watcher` 为每个健康实例维护已初始化 Client，识别 endpoint、path 和
   protocol 替换，并把调用结果按 `InstanceTypeMCP` 上报。
+
+自动上报需要带 `Client.ListToolsRaw`、并发握手和旧版 SSE 断连修复的
+`trpc-mcp-go`。联调命令见
+[MCP 示例](examples/mcp/README.zh_CN.md)。
 
 适配层 Client 保留初始化能力。外部 Connector 在采集契约前必须实现
 `ServerCapabilitiesProvider`，或通过 `Config.ServerCapabilities` 提供真实的

@@ -4,8 +4,10 @@
 
 ## 测试函数
 
-[e2e_test.go](e2e_test.go) 中的
-`TestMCPMetadataContractDiscoveryAndPool`。
+- `TestMCPMetadataContractDiscoveryAndPool` 验证注册、上报、读回和工具调用。
+- `TestMCPContractLifecycle` 验证同版本更新、空目录跳过、版本隔离和实例反注册。
+
+见 [e2e_test.go](e2e_test.go)。
 
 ## 拉起的进程
 
@@ -23,13 +25,13 @@ Pool，便于稳定验证 wire、注册写入、发现和清理。
 | 资源 | 值 |
 | --- | --- |
 | Namespace | 默认 `go-agent-naming-e2e` |
-| Service | `gan-e2e-<run-id>-mcp` |
+| Service | `gan-e2e-<run-id>-mcp`、`gan-e2e-<run-id>-mcp-lifecycle` |
 | 类型 | `MCP_SERVER` |
-| 实例 | 1 个健康实例 |
+| 实例 | 发现用例 1 个；生命周期用例按场景启动实例 |
 | 实例 host | `127.0.0.1` |
 | 业务端口 | 随机 loopback MCP 端口 |
 | 实例 protocol | `mcp-streamable-http` |
-| 实例 version | `1.0.0` |
+| 实例 version | `1.0.0`、`2.0.0` |
 | Metadata | `mcp-server-name`、`mcp-protocol-version`、`mcp-endpoint-path` |
 | Endpoint path | `/mcp` |
 | Service Contract | type `mcp`，包含 interfaces 和 content digest |
@@ -37,20 +39,16 @@ Pool，便于稳定验证 wire、注册写入、发现和清理。
 ## 调用关系
 
 ```text
-测试 MCP Server ──► 本地 MCP listener
-        │
-        ├─► MCP initialize / ListTools ─► CollectContract
-        │                                      │
-        │                                      ▼
-        │                              ProviderAPI.ReportServiceContract
-        │
-        └─► go-naming-polarismesh ─► Polaris MCP 实例
+测试 MCP Server ─► 启动本机 MCP listener
+        └─► WrapRegistry.Register ─► Polaris 注册 MCP 实例
+                                 └─► 读取本机目录 ─► 上报契约
 
 测试 ConsumerAPI / MCP Pool
         │
         ├─► Polaris Discover ─► MCP 实例 ─► tools/call(echo)
         │
-        └─► ConsumerAPI.GetServiceContract ─► 校验 contract type/digest/interfaces
+        └─► ConsumerAPI.GetServiceContract ─► 校验契约正文、摘要和接口
+测试 Console HTTP ─► 按契约 ID 核对落库的 Feature
 ```
 
 Pool 独立通过服务发现选择 MCP 实例并调用原生 `echo` 工具；Contract 查询通过
@@ -63,18 +61,16 @@ Pool 独立通过服务发现选择 MCP 实例并调用原生 `echo` 工具；Co
 
 ### [用例 1.1 metadata 与注册]
 
-操作：创建 MCP_SERVER 服务、准备服务端 metadata、安装 metadata provider，
-并注册 MCP 实例。
+测试创建 MCP_SERVER 服务，通过 `PrepareRegistryConfig` 配置静态 endpoint，再用
+`WrapRegistry` 注册实例。
 
 预期：能看到一个健康实例，包含 MCP 服务名、protocol version、endpoint
 path 和 `mcp-streamable-http` protocol。
 
 ### [用例 1.2 Contract 采集与上报]
 
-操作：连接真实 MCP endpoint，完成初始化、列出已声明能力、采集 Contract，
-并通过 `ProviderAPI` 上报。
-
-预期：上报的 Contract type 为 `mcp`，content digest 非空。
+实例注册成功后，包装器连接本机 MCP 路由，读取 Tools、Resources 和 Prompts，
+并通过 `ProviderAPI` 上报 type 为 `mcp` 的契约。
 
 ### [用例 1.3 Pool 发现与工具调用]
 
@@ -85,9 +81,15 @@ path 和 `mcp-streamable-http` protocol。
 
 ### [用例 1.4 Contract 查询]
 
-操作：通过 `ConsumerAPI.GetServiceContract` 查询 Contract。
+通过 SDK 核对正文、SHA-1 摘要和接口，通过 Console 按 ID 查到 `echo`、
+`guide`、`summary` 三条 Feature。
 
-预期：返回的 Contract type 为 `mcp`，digest 非空，且至少包含一个 interface。
+### 契约生命周期
+
+- 反注册实例并等待 SDK 查不到该实例，再确认原契约仍可查。
+- 用同服务同版本再次注册，核对契约 ID 相同、摘要变化、Feature 替换。
+- 用空目录启动同版本实例，核对原契约的摘要和修订号保持原值。
+- 上报 `2.0.0`，分别查询两个版本的契约 ID 和目录。
 
 ## 验证方式
 
@@ -102,14 +104,16 @@ path 和 `mcp-streamable-http` protocol。
 
 ## 清理
 
-在 `t.Cleanup` 中反注册 MCP Registry、关闭 HTTP Server、移除 metadata
-provider，并删除 MCP 服务及其 Contract；共享 namespace 保留。
+在 `t.Cleanup` 中反注册实例、关闭 HTTP Server，再用已知契约键和服务名清理
+测试资源。共享 namespace 保留。保留模式运行发现与调用用例，收到退出信号后才清理。
 
 ## 运行
 
+自动上报联调需要包含修复的 MCP SDK。按 [MCP 示例](../../examples/mcp/README.zh_CN.md)
+准备临时模块文件，在适配仓根目录运行：
+
 ```bash
-make -C integration build
-POLARIS_SERVER=your-polaris-host \
-  "integration/bin/$(go env GOOS)-$(go env GOARCH)/mcp.test" \
-  -test.count=1 -test.v -test.timeout=10m
+GOWORK=off POLARIS_SERVER=your-polaris-host \
+  go test -modfile="$MCP_MOD_DIR/adapter.mod" -tags=integration \
+  -count=1 -v -timeout=10m ./integration/mcp
 ```
