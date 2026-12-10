@@ -65,10 +65,10 @@ func (s *PreparedServer) WrapRegistry(
 	mcpConfig := s.Config
 	mcpConfig.ClientOptions = append([]trpcmcp.ClientOption(nil), mcpConfig.ClientOptions...)
 	if base.Provider == nil {
-		return nil, errors.New("Polaris registry provider is required")
+		return nil, errors.New("polaris registry provider is required")
 	}
 	if _, wrapped := base.Provider.(*contractRegistrationProvider); wrapped {
-		return nil, errors.New("Polaris registry already has an MCP contract wrapper")
+		return nil, errors.New("polaris registry already has an MCP contract wrapper")
 	}
 	base.Provider = &contractRegistrationProvider{ProviderAPI: base.Provider, config: mcpConfig}
 	return &contractRegistry{base: base, ctx: ctx, config: mcpConfig, localEndpoint: localURL.String()}, nil
