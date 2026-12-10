@@ -9,6 +9,13 @@ English | [Chinese](test.zh_CN.md)
 - `TestMCPContractLifecycle` verifies same-version updates, empty catalogs,
   version isolation, and instance deregistration.
 
+The default integration package uses `trpc-mcp-go v0.0.20`. It verifies
+registration, discovery, and Pool tool calls and skips the contract assertions.
+Both tests exercise contract reporting with a local SDK build that includes
+`ListToolsRaw` and the session fixes. Use the
+[example's temporary module file](../../examples/mcp/README.md#run) and run
+`go test -modfile="$MCP_MOD_DIR/adapter.mod" -tags=integration ./integration/mcp`.
+
 See [e2e_test.go](e2e_test.go).
 
 ## Processes

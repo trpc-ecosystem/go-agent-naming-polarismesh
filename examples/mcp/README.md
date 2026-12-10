@@ -17,8 +17,6 @@ Agent      -> Polaris Discover -> healthy MCP instance -> official MCP tools
 
 - Go 1.21+.
 - A Polaris deployment with MCP Service Contract support.
-- Automatic reporting requires a `trpc-mcp-go` build with `Client.ListToolsRaw`,
-  the concurrent initialization fix, and the legacy SSE disconnect fix.
 - An OpenAI-compatible model endpoint.
 
 ```bash
@@ -33,21 +31,6 @@ Terminal 1 starts the MCP server:
 
 ```bash
 go run ./examples/mcp/server
-```
-
-The pinned `v0.0.20` lacks those changes. With that version, the example logs a
-warning and keeps the instance registered. To test reporting, run the example
-with a temporary Go module file from the adapter repository root. Replace the
-first path with your patched SDK checkout.
-
-```bash
-MCP_SDK=/path/to/trpc-mcp-go
-MCP_MOD_DIR="$(mktemp -d)"
-cp go.mod "$MCP_MOD_DIR/adapter.mod"
-cp go.sum "$MCP_MOD_DIR/adapter.sum"
-GOWORK=off go mod edit -modfile="$MCP_MOD_DIR/adapter.mod" \
-  -replace="trpc.group/trpc-go/trpc-mcp-go=$MCP_SDK"
-GOWORK=off go run -modfile="$MCP_MOD_DIR/adapter.mod" ./examples/mcp/server
 ```
 
 It exposes:
@@ -119,6 +102,3 @@ service. It refuses to delete an MCP service with foreign instances.
 | `-port` (MCP server) | `18494` |
 | `-port` (Agent) | `18192` |
 | `-mcp-path` | `/mcp` |
-
-See the [MCP integration suite](../../integration/mcp/e2e_test.go) for
-metadata, contract, discovery, and pool-call assertions.

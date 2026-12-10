@@ -280,8 +280,9 @@ types into the root package or `polaris-go`.
   registration, then reports the startup catalog of Tools, Resources, and
   Prompts to Polaris. Use `PrepareRegistryConfig` for one static endpoint,
   enable `provider.reportServiceContractEnable` before creating the SDK context,
-  and start the MCP listener before calling `Register`. An empty catalog leaves
-  the stored contract intact.
+  and start the MCP listener before calling `Register`. The final instance
+  request must match the prepared endpoint, including after dynamic metadata
+  is applied. An empty catalog leaves the stored contract intact.
 - The default `fail-fast` policy attempts to deregister the instance and
   returns the error when collection or reporting fails. The example uses
   `warn`, which logs the failure and keeps the instance available. One instance
@@ -297,7 +298,9 @@ types into the root package or `polaris-go`.
   `InstanceTypeMCP`.
 
 Automatic reporting requires a `trpc-mcp-go` build with `Client.ListToolsRaw`,
-the concurrent initialization fix, and the legacy SSE disconnect fix.
+the concurrent initialization fix, and the session cleanup fixes.
+With SDK v0.0.20, `fail-fast` returns before registering and `warn` logs the
+missing SDK support and registers the instance.
 See the [MCP example](examples/mcp/README.md) for local testing.
 
 Adapter clients retain initialization capabilities. External connectors must

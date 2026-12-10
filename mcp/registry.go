@@ -19,6 +19,7 @@ import (
 
 	"github.com/polarismesh/polaris-go/api"
 	polarislog "github.com/polarismesh/polaris-go/pkg/log"
+	"github.com/polarismesh/polaris-go/pkg/model"
 	trpcregistry "trpc.group/trpc-go/trpc-go/naming/registry"
 	trpcmcp "trpc.group/trpc-go/trpc-mcp-go"
 	polarisregistry "trpc.group/trpc-go/trpc-naming-polarismesh/registry"
@@ -28,8 +29,9 @@ import (
 // Prepare the base registry with PrepareRegistryConfig for the same single
 // network endpoint. localEndpoint is the address used for contract collection,
 // which may differ from the advertised endpoint. The MCP handler must be ready
-// before Register is called. Use a dedicated registry for this service and
-// configure its metadata through the static endpoint.
+// before Register is called. Pass a newly created, dedicated base registry so
+// WrapRegistry can install the validator on its Provider before use. Call
+// Register and Deregister through the returned registry.
 func (s *PreparedServer) WrapRegistry(
 	ctx context.Context, base *polarisregistry.Registry, localEndpoint string,
 ) (trpcregistry.Registry, error) {
@@ -62,6 +64,13 @@ func (s *PreparedServer) WrapRegistry(
 	}
 	mcpConfig := s.Config
 	mcpConfig.ClientOptions = append([]trpcmcp.ClientOption(nil), mcpConfig.ClientOptions...)
+	if base.Provider == nil {
+		return nil, errors.New("Polaris registry provider is required")
+	}
+	if _, wrapped := base.Provider.(*contractRegistrationProvider); wrapped {
+		return nil, errors.New("Polaris registry already has an MCP contract wrapper")
+	}
+	base.Provider = &contractRegistrationProvider{ProviderAPI: base.Provider, config: mcpConfig}
 	return &contractRegistry{base: base, ctx: ctx, config: mcpConfig, localEndpoint: localURL.String()}, nil
 }
 
@@ -95,6 +104,52 @@ func contractReportingEnabled(sdk api.SDKContext) bool {
 	return cfg != nil && cfg.GetProvider().IsReportServiceContractEnable()
 }
 
+// contractRegistrationProvider checks the final request, after the naming
+// registry has applied its dynamic snapshot. The registry serializes Register
+// and Deregister, and only those operations access rejected.
+type contractRegistrationProvider struct {
+	api.ProviderAPI
+	config   Config
+	rejected *api.InstanceRegisterRequest
+}
+
+func (p *contractRegistrationProvider) Register(req *api.InstanceRegisterRequest) (*model.InstanceRegisterResponse, error) {
+	if err := p.validate(req); err != nil {
+		if req.InstanceId != "" {
+			p.rejected = req
+		}
+		return nil, err
+	}
+	return p.ProviderAPI.Register(req)
+}
+
+func (p *contractRegistrationProvider) Deregister(req *api.InstanceDeRegisterRequest) error {
+	// The naming registry cleans up failed registrations with an explicit ID.
+	// If validation stopped the request here, that ID could still belong to an
+	// existing instance. Suppress only the cleanup for this rejected request.
+	if rejected := p.rejected; rejected != nil && rejected.InstanceId == req.InstanceID &&
+		rejected.Namespace == req.Namespace && rejected.Service == req.Service &&
+		rejected.Host == req.Host && rejected.Port == req.Port {
+		p.rejected = nil
+		return nil
+	}
+	return p.ProviderAPI.Deregister(req)
+}
+
+func (p *contractRegistrationProvider) validate(req *api.InstanceRegisterRequest) error {
+	cfg := p.config
+	if req.Namespace != cfg.Namespace || req.Service != cfg.Service ||
+		canonicalHost(req.Host) != canonicalHost(cfg.Host) || req.Port != cfg.Port ||
+		req.Protocol == nil || *req.Protocol != string(cfg.Transport) ||
+		req.Version == nil || *req.Version != cfg.ServerVersion {
+		return errors.New("MCP registration request does not match the prepared namespace, service, address, transport or version")
+	}
+	if err := cfg.ValidateServer(req.Metadata); err != nil {
+		return fmt.Errorf("MCP registration request metadata: %w", err)
+	}
+	return nil
+}
+
 type contractRegistry struct {
 	base          *polarisregistry.Registry
 	ctx           context.Context
@@ -109,11 +164,16 @@ func (r *contractRegistry) Register(service string, options ...trpcregistry.Opti
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	sdk := r.base.SDKContext()
+	reportEnabled := contractReportingEnabled(sdk)
+	supportsRawTools := sdkSupportsRawTools()
+	if reportEnabled && !supportsRawTools && r.config.ContractReportPolicy != ContractReportWarn {
+		return fmt.Errorf("report MCP Service Contract %s/%s: %w", r.config.Namespace, service, errRawToolsUnsupported)
+	}
 	if err := r.base.Register(service, options...); err != nil {
 		return err
 	}
-	sdk := r.base.SDKContext()
-	if !contractReportingEnabled(sdk) {
+	if !reportEnabled {
 		return nil
 	}
 	var logContext *polarislog.ContextLogger
@@ -121,9 +181,13 @@ func (r *contractRegistry) Register(service string, options ...trpcregistry.Opti
 		logContext = values.GetContextLogger()
 	}
 	logger := logContext.GetBaseLogger()
+	if !supportsRawTools {
+		logger.Warnf("report MCP Service Contract %s/%s: %v", r.config.Namespace, service, errRawToolsUnsupported)
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(r.ctx, r.config.Timeout)
 	defer cancel()
-	if err := r.report(ctx, logger.Infof); err != nil {
+	if err := r.report(ctx, logger); err != nil {
 		reportErr := fmt.Errorf("report MCP Service Contract %s/%s: %w", r.config.Namespace, service, err)
 		if r.config.ContractReportPolicy == ContractReportWarn {
 			logger.Warnf("%v", reportErr)
@@ -146,34 +210,18 @@ func (r *contractRegistry) Deregister(service string) error {
 	return r.base.Deregister(service)
 }
 
-func (r *contractRegistry) report(ctx context.Context, infof func(string, ...interface{})) error {
-	if version := r.base.Version(); version != r.config.ServerVersion {
-		return fmt.Errorf("registered MCP version %q does not match contract version %q", version, r.config.ServerVersion)
-	}
-	if !sdkSupportsRawTools() {
-		return errors.New("automatic MCP contract reporting requires trpc-mcp-go with ListToolsRaw support")
-	}
+func (r *contractRegistry) report(ctx context.Context, logger polarislog.Logger) error {
 	connector, err := NewClient(ctx, r.config, r.localEndpoint)
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if session, ok := connector.(trpcmcp.SessionClient); ok &&
-			r.config.Transport == TransportStreamableHTTP && session.GetSessionID() != "" {
-			// Cleanup can still finish after the collection budget expires. Bound
-			// it separately so that a failed report does not leave a live session.
-			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.config.Timeout)
-			defer cancel()
-			_ = session.TerminateSession(cleanup)
-		}
-		_ = connector.Close()
-	}()
+	defer closeNetworkClient(ctx, connector, r.config, logger)
 	contract, err := collectContract(ctx, connector, r.config, true)
 	if err != nil {
 		return err
 	}
 	if len(contract.ServiceFeatures) == 0 {
-		infof("MCP Service Contract %s/%s skipped: empty_features", r.config.Namespace, r.config.Service)
+		logger.Infof("MCP Service Contract %s/%s skipped: empty_features", r.config.Namespace, r.config.Service)
 		return nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -189,7 +237,7 @@ func (r *contractRegistry) report(ctx context.Context, infof func(string, ...int
 	if _, err := ReportContract(ctx, r.base.Provider, contract); err != nil {
 		return err
 	}
-	infof("MCP Service Contract %s/%s reported: digest=%s features=%d",
+	logger.Infof("MCP Service Contract %s/%s reported: digest=%s features=%d",
 		r.config.Namespace, r.config.Service, contract.ContentDigest, len(contract.ServiceFeatures))
 	return nil
 }

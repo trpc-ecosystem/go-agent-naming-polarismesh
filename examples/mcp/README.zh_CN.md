@@ -17,7 +17,6 @@ Agent      -> Polaris Discover -> 健康 MCP 实例 -> 官方 MCP 工具
 
 - Go 1.21 或更新版本。
 - 支持 MCP Service Contract 的北极星环境。
-- 自动上报需要带 `Client.ListToolsRaw`、并发握手和旧版 SSE 断连修复的 `trpc-mcp-go`。
 - 一个 OpenAI 兼容的模型服务。
 
 ```bash
@@ -32,20 +31,6 @@ export OPENAI_BASE_URL=https://your-openai-compatible-endpoint/v1
 
 ```bash
 go run ./examples/mcp/server
-```
-
-目前依赖的 `v0.0.20` 缺少自动上报所需的修复，示例会记录告警并继续注册。
-联调上报时，在适配仓根目录执行下面的命令，通过临时 Go 模块文件使用已打补丁的
-`trpc-mcp-go`。把第一行的路径改成你的本地 SDK 路径。
-
-```bash
-MCP_SDK=/path/to/trpc-mcp-go
-MCP_MOD_DIR="$(mktemp -d)"
-cp go.mod "$MCP_MOD_DIR/adapter.mod"
-cp go.sum "$MCP_MOD_DIR/adapter.sum"
-GOWORK=off go mod edit -modfile="$MCP_MOD_DIR/adapter.mod" \
-  -replace="trpc.group/trpc-go/trpc-mcp-go=$MCP_SDK"
-GOWORK=off go run -modfile="$MCP_MOD_DIR/adapter.mod" ./examples/mcp/server
 ```
 
 它暴露两个工具：
@@ -116,6 +101,3 @@ AgentCard 会把它们公布为 A2A skills。
 | `-port`（MCP server） | `18494` |
 | `-port`（Agent） | `18192` |
 | `-mcp-path` | `/mcp` |
-
-metadata、Contract、发现和 Pool 调用的自动验证见
-[MCP 集成测试](../../integration/mcp/e2e_test.go)。

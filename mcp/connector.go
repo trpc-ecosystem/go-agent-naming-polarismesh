@@ -30,6 +30,8 @@ type rawToolsLister interface {
 	ListToolsRaw(context.Context, *trpcmcp.ListToolsRequest) (json.RawMessage, error)
 }
 
+var errRawToolsUnsupported = errors.New("automatic MCP contract reporting requires trpc-mcp-go with ListToolsRaw support")
+
 func sdkSupportsRawTools() bool {
 	_, ok := any((*trpcmcp.Client)(nil)).(rawToolsLister)
 	return ok

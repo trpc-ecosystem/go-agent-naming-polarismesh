@@ -11,9 +11,11 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -42,6 +44,7 @@ func TestWrapRegistryStartup(t *testing.T) {
 		cancelled         bool
 		badResponse       bool
 		cancelOnList      bool
+		terminateErr      bool
 		registerErr       error
 		reportErr         error
 		deregisterErr     error
@@ -59,15 +62,18 @@ func TestWrapRegistryStartup(t *testing.T) {
 		{name: "reports through legacy SSE", transport: TransportSSE, wantCollect: true, wantReport: true},
 		{name: "SDK switch is off", disabled: true},
 		{name: "warn with SDK pending release", legacySDK: true, policy: ContractReportWarn},
-		{name: "fail fast with SDK pending release", legacySDK: true, wantRollback: true,
+		{name: "fail fast with SDK pending release", legacySDK: true,
 			wantErrorContains: "ListToolsRaw support"},
 		{name: "heartbeat only", heartbeatOnly: true},
 		{name: "stdio", stdio: true, heartbeatOnly: true},
-		{name: "registration fails", registerErr: registerErr, wantErr: registerErr},
+		{name: "registration fails", policy: ContractReportWarn, registerErr: registerErr, wantErr: registerErr},
 		{name: "empty directory", empty: true, wantCollect: true},
 		{name: "cancelled before collect", cancelled: true, wantRollback: true, wantErr: context.Canceled},
 		{name: "session cleaned up after cancellation", transport: TransportStreamableHTTP, cancelOnList: true,
 			wantCollect: true, wantRollback: true, wantTerminate: true, wantErrorContains: "list MCP tools"},
+		{name: "returns collection and rollback errors when session termination also fails", transport: TransportStreamableHTTP,
+			cancelOnList: true, terminateErr: true, deregisterErr: cleanupErr, wantCollect: true, wantRollback: true,
+			wantTerminate: true, wantErrorContains: "list MCP tools"},
 		{name: "warn on bad response", policy: ContractReportWarn, badResponse: true, wantCollect: true},
 		{name: "fail fast on bad response", badResponse: true, wantCollect: true, wantRollback: true,
 			wantErrorContains: "list MCP tools"},
@@ -140,11 +146,15 @@ func TestWrapRegistryStartup(t *testing.T) {
 			var requestedBeforeRegister atomic.Bool
 			httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				sequence := requests.Add(1)
-				if !provider.registered.Load() {
+				if r.Method != http.MethodDelete && !provider.registered.Load() {
 					requestedBeforeRegister.Store(true)
 				}
 				if r.Method == http.MethodDelete {
 					terminated.Add(1)
+					if test.terminateErr {
+						http.Error(w, "cannot terminate session", http.StatusInternalServerError)
+						return
+					}
 				}
 				if test.cancelOnList && sequence == 3 {
 					cancel()
@@ -185,13 +195,25 @@ func TestWrapRegistryStartup(t *testing.T) {
 			}
 			require.Equal(t, test.wantCollect, requests.Load() > 0)
 			if test.wantTerminate {
-				require.EqualValues(t, 1, terminated.Load())
+				require.Eventually(t, func() bool { return terminated.Load() == 1 }, time.Second, time.Millisecond)
 			} else {
 				require.Zero(t, terminated.Load())
 			}
 			require.False(t, requestedBeforeRegister.Load())
+			if test.legacySDK && test.policy != ContractReportWarn {
+				require.Zero(t, provider.registers)
+				require.Zero(t, provider.deregisters)
+			} else if !test.heartbeatOnly {
+				require.Equal(t, 1, provider.registers)
+			}
 			require.Equal(t, test.wantReport, len(provider.reports) > 0)
 			require.Equal(t, test.wantRollback, provider.deregisters > 0)
+			if test.deregisterErr != nil {
+				require.True(t, provider.registered.Load())
+				provider.deregisterErr = nil
+				require.NoError(t, registry.Deregister(cfg.Service))
+				require.False(t, provider.registered.Load())
+			}
 			if test.wantReport {
 				require.Len(t, provider.reports, 1)
 				contract := provider.reports[0]
@@ -207,6 +229,76 @@ func TestWrapRegistryStartup(t *testing.T) {
 					require.Len(t, provider.reports, 1)
 				}
 			}
+		})
+	}
+}
+
+func TestWrapRegistryValidatesFinalRegistration(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		snapshot polarisregistry.RegistrationSnapshot
+		wantErr  string
+	}{
+		{name: "address", snapshot: polarisregistry.RegistrationSnapshot{Host: "127.0.0.2"},
+			wantErr: "MCP registration request does not match"},
+		{name: "port", snapshot: polarisregistry.RegistrationSnapshot{RegistrationPort: 19090},
+			wantErr: "MCP registration request does not match"},
+		{name: "transport", snapshot: polarisregistry.RegistrationSnapshot{Protocol: string(TransportSSE)},
+			wantErr: "MCP registration request does not match"},
+		{name: "empty transport", snapshot: polarisregistry.RegistrationSnapshot{SetProtocol: true},
+			wantErr: "MCP registration request does not match"},
+		{name: "version", snapshot: polarisregistry.RegistrationSnapshot{Version: "2.0.0"},
+			wantErr: "MCP registration request does not match"},
+		{name: "path", snapshot: polarisregistry.RegistrationSnapshot{
+			Metadata: map[string]string{model.MCPMetadataKeyEndpointPath: "/other"}},
+			wantErr: "MCP registration request metadata"},
+		{name: "compatible metadata", snapshot: polarisregistry.RegistrationSnapshot{
+			Metadata: map[string]string{"deployment": "green"}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := testConfig()
+			cfg.ContractReportPolicy = ContractReportWarn
+			prepared, err := PrepareServer(context.Background(), cfg)
+			require.NoError(t, err)
+			registryConfig, err := PrepareRegistryConfig(polarisregistry.Config{
+				Namespace: cfg.Namespace, ServiceName: cfg.Service, EnableRegister: true, DisableHealthCheck: true,
+				InstanceID: "explicit-id",
+			}, cfg)
+			require.NoError(t, err)
+			provider := newContractRegistryProvider(true)
+			base, err := polarisregistry.NewRegistry(provider, registryConfig)
+			require.NoError(t, err)
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			registry, err := prepared.WrapRegistry(ctx, base, "http://127.0.0.1:9000/local")
+			require.NoError(t, err)
+
+			snapshotReads := 0
+			snapshot := test.snapshot
+			require.NoError(t, polarisregistry.RegisterMetadataProvider(cfg.Service,
+				polarisregistry.RegistrationSnapshotProviderFunc(func() (polarisregistry.RegistrationSnapshot, error) {
+					snapshotReads++
+					return snapshot, nil
+				})))
+			t.Cleanup(func() { polarisregistry.UnregisterMetadataProvider(cfg.Service) })
+			t.Cleanup(func() { require.NoError(t, registry.Deregister(cfg.Service)) })
+			if test.wantErr != "" {
+				require.ErrorContains(t, registry.Register(cfg.Service), test.wantErr)
+				require.Zero(t, provider.registers)
+				require.Zero(t, provider.deregisters, "local validation must not deregister an existing ID")
+				require.Empty(t, provider.reports)
+				require.Equal(t, 1, snapshotReads)
+				// The same registry can register when the provider fixes its next snapshot.
+				snapshot = polarisregistry.RegistrationSnapshot{}
+			}
+			require.NoError(t, registry.Register(cfg.Service))
+			require.Equal(t, 1, provider.registers)
+			if test.wantErr == "" {
+				require.Equal(t, "green", provider.lastRegistration.Metadata["deployment"])
+				require.Equal(t, 1, snapshotReads)
+			}
+			require.NoError(t, registry.Deregister(cfg.Service))
+			require.Equal(t, 1, provider.deregisters)
 		})
 	}
 }
@@ -245,13 +337,15 @@ func TestWrapRegistryValidatesStaticEndpoint(t *testing.T) {
 
 type contractRegistryProvider struct {
 	api.ProviderAPI
-	sdk           api.SDKContext
-	registered    atomic.Bool
-	reports       []*model.ServiceContract
-	deregisters   int
-	registerErr   error
-	reportErr     error
-	deregisterErr error
+	sdk              api.SDKContext
+	registered       atomic.Bool
+	reports          []*model.ServiceContract
+	lastRegistration *api.InstanceRegisterRequest
+	registers        int
+	deregisters      int
+	registerErr      error
+	reportErr        error
+	deregisterErr    error
 }
 
 func newContractRegistryProvider(enabled bool) *contractRegistryProvider {
@@ -262,12 +356,18 @@ func newContractRegistryProvider(enabled bool) *contractRegistryProvider {
 
 func (p *contractRegistryProvider) SDKContext() api.SDKContext { return p.sdk }
 
-func (p *contractRegistryProvider) Register(*api.InstanceRegisterRequest) (*model.InstanceRegisterResponse, error) {
+func (p *contractRegistryProvider) Register(req *api.InstanceRegisterRequest) (*model.InstanceRegisterResponse, error) {
+	p.registers++
+	p.lastRegistration = req
 	if p.registerErr != nil {
 		return nil, p.registerErr
 	}
 	p.registered.Store(true)
-	return &model.InstanceRegisterResponse{InstanceID: "mcp-1"}, nil
+	id := req.InstanceId
+	if id == "" {
+		id = "mcp-1"
+	}
+	return &model.InstanceRegisterResponse{InstanceID: id}, nil
 }
 
 func (p *contractRegistryProvider) ReportServiceContract(req *api.ReportServiceContractRequest) (*model.ReportServiceContractResponse, error) {
@@ -292,3 +392,108 @@ type contractRegistrySDK struct {
 func (s contractRegistrySDK) GetConfig() polarisconfig.Configuration { return s.cfg }
 
 func (s contractRegistrySDK) GetValueContext() polarissdk.ValueContext { return nil }
+
+func TestWrapRegistrySessionCleanupHonorsStartupBudget(t *testing.T) {
+	if !sdkSupportsRawTools() {
+		t.Skip("requires the SDK development branch with ListToolsRaw")
+	}
+
+	for _, phase := range []string{trpcmcp.MethodNotificationsInitialized, trpcmcp.MethodToolsList} {
+		for _, policy := range []string{ContractReportWarn, ContractReportFailFast} {
+			t.Run(phase+"/"+policy, func(t *testing.T) {
+				const budget = 150 * time.Millisecond
+				type authKey struct{}
+				ctx := context.WithValue(context.Background(), authKey{}, "catalog-token")
+				deletes := make(chan string, 2)
+				releaseDelete := make(chan struct{})
+				var releaseOnce sync.Once
+				release := func() { releaseOnce.Do(func() { close(releaseDelete) }) }
+
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method == http.MethodDelete {
+						deletes <- r.Header.Get("Mcp-Session-Id") + "/" + r.Header.Get("Authorization")
+						select {
+						case <-releaseDelete:
+							w.WriteHeader(http.StatusNoContent)
+						case <-r.Context().Done():
+						}
+						return
+					}
+					var call struct {
+						Method string
+						ID     json.RawMessage
+					}
+					if err := json.NewDecoder(r.Body).Decode(&call); err != nil {
+						http.Error(w, "invalid JSON-RPC request", http.StatusBadRequest)
+						return
+					}
+					switch call.Method {
+					case phase:
+						<-r.Context().Done()
+					case trpcmcp.MethodInitialize:
+						w.Header().Set("Content-Type", "application/json")
+						w.Header().Set("Mcp-Session-Id", "collection-session")
+						_ = json.NewEncoder(w).Encode(trpcmcp.JSONRPCResponse{
+							JSONRPC: "2.0", ID: call.ID,
+							Result: trpcmcp.InitializeResult{
+								ProtocolVersion: trpcmcp.ProtocolVersion_2025_03_26,
+								Capabilities:    trpcmcp.ServerCapabilities{Tools: &trpcmcp.ToolsCapability{}},
+								ServerInfo:      trpcmcp.Implementation{Name: "test", Version: "1"},
+							},
+						})
+					case trpcmcp.MethodNotificationsInitialized:
+						w.WriteHeader(http.StatusAccepted)
+					default:
+						http.Error(w, "unexpected method", http.StatusBadRequest)
+					}
+				}))
+				t.Cleanup(server.Close)
+				t.Cleanup(release)
+
+				cfg := testConfig()
+				cfg.Timeout = budget
+				cfg.ContractReportPolicy = policy
+				cfg.ClientOptions = []trpcmcp.ClientOption{trpcmcp.WithHTTPBeforeRequest(
+					func(ctx context.Context, req *http.Request) error {
+						if token, ok := ctx.Value(authKey{}).(string); ok {
+							req.Header.Set("Authorization", "Bearer "+token)
+						}
+						return nil
+					},
+				)}
+				prepared, err := PrepareServer(ctx, cfg)
+				require.NoError(t, err)
+				provider := newContractRegistryProvider(true)
+				regcfg, err := PrepareRegistryConfig(polarisregistry.Config{
+					Namespace: cfg.Namespace, ServiceName: cfg.Service, EnableRegister: true, DisableHealthCheck: true,
+				}, cfg)
+				require.NoError(t, err)
+				base, err := polarisregistry.NewRegistry(provider, regcfg)
+				require.NoError(t, err)
+				registry, err := prepared.WrapRegistry(ctx, base, server.URL)
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = registry.Deregister(cfg.Service) })
+
+				start := time.Now()
+				err = registry.Register(cfg.Service)
+				elapsed := time.Since(start)
+				require.Less(t, elapsed, budget+100*time.Millisecond, "Register waited for DELETE")
+				require.Empty(t, provider.reports)
+				if policy == ContractReportWarn {
+					require.NoError(t, err)
+					require.Zero(t, provider.deregisters)
+				} else {
+					require.ErrorIs(t, err, context.DeadlineExceeded)
+					require.Equal(t, 1, provider.deregisters)
+				}
+				select {
+				case attempted := <-deletes:
+					require.Equal(t, "collection-session/Bearer catalog-token", attempted)
+				case <-time.After(time.Second):
+					t.Fatal("DELETE was not attempted")
+				}
+				release()
+			})
+		}
+	}
+}

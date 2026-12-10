@@ -249,7 +249,8 @@ SDK Context 也会将 Skill message/download 超时对齐到 `PolarisRequestTime
 - `PreparedServer.WrapRegistry` 在实例注册成功后连接本机 MCP 路由，采集启动时的
   Tools、Resources 和 Prompts，再写入北极星。用 `PrepareRegistryConfig` 配置单个
   静态 endpoint，在创建 SDKContext 前开启 `provider.reportServiceContractEnable`，
-  并在调用 `Register` 前启动 MCP 监听。空目录会跳过上报，保留已有契约。
+  并在调用 `Register` 前启动 MCP 监听。合并动态 metadata 后的实例请求也必须和
+  准备好的 endpoint 一致。空目录会跳过上报，保留已有契约。
 - `fail-fast` 是默认策略。采集或上报出错时，包装器尝试反注册实例，再把错误交给
   启动入口。示例使用 `warn`，记录失败并继续服务。同一服务的同一个契约版本由一个
   实例上报即可。
@@ -261,8 +262,9 @@ SDK Context 也会将 Skill message/download 超时对齐到 `PolarisRequestTime
 - `Pool`/`Watcher` 为每个健康实例维护已初始化 Client，识别 endpoint、path 和
   protocol 替换，并把调用结果按 `InstanceTypeMCP` 上报。
 
-自动上报需要带 `Client.ListToolsRaw`、并发握手和旧版 SSE 断连修复的
-`trpc-mcp-go`。联调命令见
+自动上报需要带 `Client.ListToolsRaw`、并发握手和会话清理修复的
+`trpc-mcp-go`。使用 SDK v0.0.20 时，`fail-fast` 在注册前返回错误，
+`warn` 会提示 SDK 缺少支持并继续注册实例。联调命令见
 [MCP 示例](examples/mcp/README.zh_CN.md)。
 
 适配层 Client 保留初始化能力。外部 Connector 在采集契约前必须实现

@@ -264,8 +264,6 @@ trpc.group/trpc-go/trpc-agent-go v1.13.0 h1:n2boc8ZVLfcefrqtgJFO4IP43ExdnuXMj76N
 trpc.group/trpc-go/trpc-agent-go v1.13.0/go.mod h1:EjRAYkzjeQfW/Xhhwd/k96dRNZ//EPOsIMtMWSuQ39A=
 trpc.group/trpc-go/trpc-go v1.1.0 h1:6sNf1LajYFX2OyqvBwcBUt495dQwbf5hqBBP2ehz7j0=
 trpc.group/trpc-go/trpc-go v1.1.0/go.mod h1:Od1rMygUFVl2BhcGhqbAFbdlFs2HK0ghCGYThRg3y4E=
-trpc.group/trpc-go/trpc-mcp-go v0.0.20 h1:279fmBFoZCRfR9AcKhBq7XfRX7DgoycTayiIbTU86v0=
-trpc.group/trpc-go/trpc-mcp-go v0.0.20/go.mod h1:OT6rLglkdaQ17D2T1Y87Y/ckItzdsEldDbw7dHAbGEA=
 trpc.group/trpc-go/trpc-naming-polarismesh v1.1.0 h1:BnaJSDAspC3VxEddfMYJq4wBS4isavATQmNNigNL728=
 trpc.group/trpc-go/trpc-naming-polarismesh v1.1.0/go.mod h1:Mvl8teQlJc2o0wEwFm1oP+JRr87hp7Hx/5KhNwSZLfI=
 trpc.group/trpc/trpc-protocol/pb/go/trpc v1.0.0 h1:rMtHYzI0ElMJRxHtT5cD99SigFE6XzKK4PFtjcwokI0=

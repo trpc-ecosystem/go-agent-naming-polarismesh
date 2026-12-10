@@ -7,6 +7,11 @@
 - `TestMCPMetadataContractDiscoveryAndPool` 验证注册、上报、读回和工具调用。
 - `TestMCPContractLifecycle` 验证同版本更新、空目录跳过、版本隔离和实例反注册。
 
+默认集成包使用 `trpc-mcp-go v0.0.20`，仍会验证实例注册、发现和 Pool 工具调用，并
+跳过契约断言。使用带 `ListToolsRaw` 和会话修复的本地 SDK 时，两组测试都执行。
+可沿用 [示例里的临时模块文件](../../examples/mcp/README.zh_CN.md#运行)，
+用 `go test -modfile="$MCP_MOD_DIR/adapter.mod" -tags=integration ./integration/mcp` 运行。
+
 见 [e2e_test.go](e2e_test.go)。
 
 ## 拉起的进程

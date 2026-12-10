@@ -72,7 +72,7 @@ func collectContract(
 	}
 	rawTools := contractRawTools(connector)
 	if automatic && capabilities.Tools != nil && rawTools == nil {
-		return nil, errors.New("automatic MCP contract reporting requires trpc-mcp-go with ListToolsRaw support")
+		return nil, errRawToolsUnsupported
 	}
 	ctx, cancel := context.WithTimeout(ctx, config.Timeout)
 	defer cancel()
@@ -281,7 +281,7 @@ func collectFeatures(
 			return nil, fmt.Errorf("list MCP tools: %w", err)
 		}
 		for _, declaration := range tools {
-			feature, err := toolContractFeature(declaration)
+			feature, err := toolContractFeature(declaration, requireCompleteLists)
 			if err != nil {
 				return nil, err
 			}
@@ -459,7 +459,7 @@ func listContractTools(
 	return tools, result.NextCursor, nil
 }
 
-func toolContractFeature(declaration json.RawMessage) (*model.ServiceFeature, error) {
+func toolContractFeature(declaration json.RawMessage, validateSchema bool) (*model.ServiceFeature, error) {
 	decoder := json.NewDecoder(bytes.NewReader(declaration))
 	decoder.UseNumber()
 	var fields map[string]interface{}
@@ -477,6 +477,16 @@ func toolContractFeature(declaration json.RawMessage) (*model.ServiceFeature, er
 			return nil, fmt.Errorf("MCP tool %q description must be a string", name)
 		}
 	}
+	if validateSchema {
+		if err := validateToolSchema(name, "inputSchema", fields["inputSchema"]); err != nil {
+			return nil, err
+		}
+		if schema, exists := fields["outputSchema"]; exists {
+			if err := validateToolSchema(name, "outputSchema", schema); err != nil {
+				return nil, err
+			}
+		}
+	}
 	content, err := json.Marshal(fields)
 	if err != nil {
 		return nil, fmt.Errorf("encode MCP tool %q: %w", name, err)
@@ -489,6 +499,14 @@ func toolContractFeature(declaration json.RawMessage) (*model.ServiceFeature, er
 		Content:     string(content),
 		Status:      model.ServiceFeatureEnabled,
 	}, nil
+}
+
+func validateToolSchema(tool, field string, value interface{}) error {
+	schema, ok := value.(map[string]interface{})
+	if !ok || schema["type"] != "object" {
+		return fmt.Errorf("MCP tool %q %s must be a JSON object with type object", tool, field)
+	}
+	return nil
 }
 
 func validateContractFeature(feature *model.ServiceFeature) error {

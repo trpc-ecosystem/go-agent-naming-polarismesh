@@ -63,16 +63,24 @@ func TestCollectContractRejectsIncompleteRawToolCatalog(t *testing.T) {
 		name, page, nextPage, errorText string
 	}{
 		{name: "missing array", page: `{}`, errorText: "missing its tools array"},
-		{name: "bad declaration", page: `{"tools":[{"name":"first"},null]}`, errorText: "missing its name"},
-		{name: "duplicate name", page: `{"tools":[{"name":"same"}],"nextCursor":"next"}`,
-			nextPage: `{"tools":[{"name":"same"}]}`, errorText: "duplicate"},
-		{name: "repeated cursor", page: `{"tools":[{"name":"first"}],"nextCursor":"next"}`,
+		{name: "bad declaration", page: `{"tools":[{"name":"first","inputSchema":{"type":"object"}},null]}`, errorText: "missing its name"},
+		{name: "missing input schema", page: `{"tools":[{"name":"tool"}]}`, errorText: "inputSchema"},
+		{name: "null input schema", page: `{"tools":[{"name":"tool","inputSchema":null}]}`, errorText: "inputSchema"},
+		{name: "boolean input schema", page: `{"tools":[{"name":"tool","inputSchema":false}]}`, errorText: "inputSchema"},
+		{name: "missing schema type", page: `{"tools":[{"name":"tool","inputSchema":{}}]}`, errorText: "inputSchema"},
+		{name: "array schema type", page: `{"tools":[{"name":"tool","inputSchema":{"type":["object"]}}]}`, errorText: "inputSchema"},
+		{name: "wrong schema type", page: `{"tools":[{"name":"tool","inputSchema":{"type":"string"}}]}`, errorText: "inputSchema"},
+		{name: "null output schema", page: `{"tools":[{"name":"tool","inputSchema":{"type":"object"},"outputSchema":null}]}`, errorText: "outputSchema"},
+		{name: "non-object output schema", page: `{"tools":[{"name":"tool","inputSchema":{"type":"object"},"outputSchema":{"type":"array"}}]}`, errorText: "outputSchema"},
+		{name: "duplicate name", page: `{"tools":[{"name":"same","inputSchema":{"type":"object"}}],"nextCursor":"next"}`,
+			nextPage: `{"tools":[{"name":"same","inputSchema":{"type":"object"}}]}`, errorText: "duplicate"},
+		{name: "repeated cursor", page: `{"tools":[{"name":"first","inputSchema":{"type":"object"}}],"nextCursor":"next"}`,
 			nextPage: `{"tools":[],"nextCursor":"next"}`, errorText: "current cursor repeatedly"},
-		{name: "description length", page: fmt.Sprintf(`{"tools":[{"name":"tool","description":%q}]}`,
+		{name: "description length", page: fmt.Sprintf(`{"tools":[{"name":"tool","inputSchema":{"type":"object"},"description":%q}]}`,
 			strings.Repeat("测", maxContractFeatureDescriptionRunes+1)), errorText: "description exceeds"},
-		{name: "name length", page: fmt.Sprintf(`{"tools":[{"name":%q}]}`,
+		{name: "name length", page: fmt.Sprintf(`{"tools":[{"name":%q,"inputSchema":{"type":"object"}}]}`,
 			strings.Repeat("测", model.MaxMetadataKeyRunes+1)), errorText: "name exceeds"},
-		{name: "content byte length", page: fmt.Sprintf(`{"tools":[{"name":"tool","extension":%q}]}`,
+		{name: "content byte length", page: fmt.Sprintf(`{"tools":[{"name":"tool","inputSchema":{"type":"object"},"extension":%q}]}`,
 			strings.Repeat("测", maxContractFeatureContentBytes/3+1)), errorText: "content exceeds"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -84,4 +92,13 @@ func TestCollectContractRejectsIncompleteRawToolCatalog(t *testing.T) {
 			require.Nil(t, contract)
 		})
 	}
+}
+
+func TestCollectContractKeepsManualToolCompatibility(t *testing.T) {
+	connector := &rawCatalogConnector{pages: map[trpcmcp.Cursor]json.RawMessage{
+		"": json.RawMessage(`{"tools":[{"name":"tool"}]}`),
+	}}
+	contract, err := CollectContract(context.Background(), connector, testConfig())
+	require.NoError(t, err)
+	require.Len(t, contract.ServiceFeatures, 1)
 }

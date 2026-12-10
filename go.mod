@@ -2,6 +2,8 @@ module trpc.group/trpc-go/trpc-agent-naming-polarismesh
 
 go 1.21
 
+replace trpc.group/trpc-go/trpc-mcp-go => /Users/evelynwei/go/src/trpc-group/trpc-mcp-go
+
 require (
 	github.com/google/uuid v1.6.0
 	github.com/mohae/deepcopy v0.0.0-20170929034955-c48cc78d4826
