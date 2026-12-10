@@ -2,7 +2,7 @@ module trpc.group/trpc-go/trpc-agent-naming-polarismesh
 
 go 1.21
 
-replace trpc.group/trpc-go/trpc-mcp-go => /Users/evelynwei/go/src/trpc-group/trpc-mcp-go
+replace trpc.group/trpc-go/trpc-mcp-go => github.com/peerless1024/trpc-mcp-go v0.0.0-20261210071300-f6bd71422692
 
 require (
 	github.com/google/uuid v1.6.0
