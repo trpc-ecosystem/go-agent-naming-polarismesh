@@ -5,7 +5,7 @@ English | [Chinese](test.zh_CN.md)
 ## Tests
 
 - `TestMCPMetadataContractDiscoveryAndPool` verifies registration, contract
-  reporting and lookup, discovery, and tool calls.
+  reporting for two Tools plus a Resource and Prompt, discovery, and tool calls.
 - `TestMCPContractLifecycle` verifies same-version updates, empty catalogs,
   version isolation, and instance deregistration.
 
@@ -44,7 +44,7 @@ cleanup can be asserted deterministically.
 | Instance version | `1.0.0`, `2.0.0` |
 | Metadata | `mcp-server-name`, `mcp-protocol-version`, `mcp-endpoint-path` |
 | Endpoint path | `/mcp` |
-| Service Contract | Type `mcp`, with interfaces and content digest |
+| Service Contract | Type `mcp`, with interfaces, content digest, and exact Tool/Resource/Prompt payloads |
 
 ## Call Relationship
 
@@ -82,6 +82,8 @@ version, endpoint path, and `mcp-streamable-http` protocol.
 
 The wrapper connects to the local MCP route after registration, lists Tools,
 Resources, and Prompts, and reports a contract of type `mcp` through `ProviderAPI`.
+The declarations include `echo` and `add` Tool input/output schemas, Resource
+metadata, and a required Prompt argument.
 
 ### [case 1.3 Pool discovery and Tool call]
 
@@ -92,8 +94,10 @@ Expected: the tool result contains `mcp|<service>|integration`.
 
 ### [case 1.4 Contract query]
 
-The SDK returns the content, SHA-1 digest, and interfaces. The Console
-returns the `echo`, `guide`, and `summary` features by contract ID.
+The SDK returns the content, SHA-1 digest, and interfaces. The test compares
+each Tool, Resource, and Prompt ID, description, and JSON payload with the
+declaration. The Console returns the same features by contract ID, and the test
+compares their type, name, description, content, and enabled status.
 
 ### Contract lifecycle
 
@@ -113,6 +117,10 @@ The test asserts:
   `mcp-endpoint-path`.
 - MCP instance protocol and health.
 - Contract type, digest, and interfaces.
+- Tools `echo` and `add` IDs, descriptions, input schemas, and output schemas.
+- Resource `guide` ID, description, URI, MIME type, and size.
+- Prompt `summary` ID, description, arguments, and required flag.
+- Console feature type, name, description, content, and enabled status.
 - Pool discovery and successful Tool call.
 - Service type and ownership cleanup.
 

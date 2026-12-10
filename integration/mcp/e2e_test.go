@@ -20,8 +20,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"slices"
-	"sort"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -49,19 +48,50 @@ func TestMCPMetadataContractDiscoveryAndPool(t *testing.T) {
 				"echo",
 				trpcmcp.WithDescription("Echo a value"),
 				trpcmcp.WithInputStruct[echoInput](),
+				trpcmcp.WithOutputStruct[echoOutput](),
 			),
 			func(_ context.Context, request *trpcmcp.CallToolRequest) (*trpcmcp.CallToolResult, error) {
 				value := "hello"
 				if candidate, ok := request.Params.Arguments["value"].(string); ok && candidate != "" {
 					value = candidate
 				}
-				return trpcmcp.NewTextResult("mcp|" + service + "|" + value), nil
+				result := trpcmcp.NewTextResult("mcp|" + service + "|" + value)
+				result.StructuredContent = map[string]any{"value": value}
+				return result, nil
+			},
+		)
+		server.RegisterTool(
+			trpcmcp.NewTool(
+				"add",
+				trpcmcp.WithDescription("Add two numbers"),
+				trpcmcp.WithInputStruct[addInput](),
+				trpcmcp.WithOutputStruct[addOutput](),
+			),
+			func(_ context.Context, request *trpcmcp.CallToolRequest) (*trpcmcp.CallToolResult, error) {
+				left, _ := request.Params.Arguments["left"].(float64)
+				right, _ := request.Params.Arguments["right"].(float64)
+				sum := left + right
+				result := trpcmcp.NewTextResult(fmt.Sprintf("sum=%g", sum))
+				result.StructuredContent = map[string]any{"sum": sum}
+				return result, nil
 			},
 		)
 		server.RegisterResource(&trpcmcp.Resource{
-			Name: "guide", URI: "file:///guide.txt", MimeType: "text/plain",
+			Name:        "guide",
+			URI:         "file:///guide.txt",
+			Description: "Read the integration guide",
+			MimeType:    "text/plain",
+			Size:        42,
 		}, nil)
-		server.RegisterPrompt(&trpcmcp.Prompt{Name: "summary"}, nil)
+		server.RegisterPrompt(&trpcmcp.Prompt{
+			Name:        "summary",
+			Description: "Summarize a value",
+			Arguments: []trpcmcp.PromptArgument{{
+				Name:        "value",
+				Description: "Value to summarize",
+				Required:    true,
+			}},
+		}, nil)
 	})
 	mcpConfig := prepared.Config
 
@@ -116,8 +146,17 @@ func TestMCPMetadataContractDiscoveryAndPool(t *testing.T) {
 	}
 	list, err := connector.ListTools(ctx, &trpcmcp.ListToolsRequest{})
 	_ = connector.Close()
-	if err != nil || list == nil || len(list.Tools) != 1 || list.Tools[0].Name != "echo" {
+	if err != nil || list == nil || len(list.Tools) != 2 {
 		t.Fatalf("unexpected tools/list reply: result=%+v error=%v", list, err)
+	}
+	toolNames := make(map[string]struct{}, len(list.Tools))
+	for _, tool := range list.Tools {
+		toolNames[tool.Name] = struct{}{}
+	}
+	for _, name := range []string{"echo", "add"} {
+		if _, ok := toolNames[name]; !ok {
+			t.Fatalf("tools/list missing %q: result=%+v", name, list)
+		}
 	}
 
 	pool, err := adaptermcp.NewPool(adaptermcp.PoolConfig{
@@ -161,9 +200,110 @@ func TestMCPMetadataContractDiscoveryAndPool(t *testing.T) {
 	t.Run("contract", func(t *testing.T) {
 		requireRawToolsSDK(t)
 		readMCPContract(t, ctx, cfg, consumer, mcpConfig,
-			feature{model.ServiceFeatureTypeMCPTool, "echo"},
-			feature{model.ServiceFeatureTypeMCPResource, "guide"},
-			feature{model.ServiceFeatureTypeMCPPrompt, "summary"})
+			feature{
+				kind: model.ServiceFeatureTypeMCPTool,
+				name: "add",
+				details: &featureDetails{
+					id:          "tool:add",
+					description: "Add two numbers",
+					content: `{
+						"name":"add",
+						"description":"Add two numbers",
+						"inputSchema":{
+							"type":"object",
+							"properties":{
+								"left":{
+									"type":"number",
+									"description":"Left operand"
+								},
+								"right":{
+									"type":"number",
+									"description":"Right operand"
+								}
+							},
+							"required":["left","right"],
+							"additionalProperties":false
+						},
+						"outputSchema":{
+							"type":"object",
+							"properties":{
+								"sum":{
+									"type":"number",
+									"description":"Sum of the operands"
+								}
+							},
+							"required":["sum"],
+							"additionalProperties":false
+						}
+					}`,
+				},
+			},
+			feature{
+				kind: model.ServiceFeatureTypeMCPTool,
+				name: "echo",
+				details: &featureDetails{
+					id:          "tool:echo",
+					description: "Echo a value",
+					content: `{
+						"name":"echo",
+						"description":"Echo a value",
+						"inputSchema":{
+							"type":"object",
+							"properties":{
+								"value":{
+									"type":"string",
+									"description":"Value to echo"
+								}
+							},
+							"required":["value"],
+							"additionalProperties":false
+						},
+						"outputSchema":{
+							"type":"object",
+							"properties":{
+								"value":{
+									"type":"string",
+									"description":"Echoed value"
+								}
+							},
+							"required":["value"],
+							"additionalProperties":false
+						}
+					}`,
+				},
+			},
+			feature{
+				kind: model.ServiceFeatureTypeMCPResource,
+				name: "guide",
+				details: &featureDetails{
+					id:          "resource:file:///guide.txt",
+					description: "Read the integration guide",
+					content: `{
+						"name":"guide",
+						"uri":"file:///guide.txt",
+						"description":"Read the integration guide",
+						"mimeType":"text/plain",
+						"size":42
+					}`,
+				},
+			},
+			feature{
+				kind: model.ServiceFeatureTypeMCPPrompt,
+				name: "summary",
+				details: &featureDetails{
+					id:          "prompt:summary",
+					description: "Summarize a value",
+					content: `{
+						"name":"summary",
+						"description":"Summarize a value",
+						"arguments":[{
+							"name":"value",
+							"description":"Value to summarize",
+							"required":true
+						}]
+					}`,
+				},
+			})
 	})
 	if t.Failed() {
 		return
@@ -193,7 +333,7 @@ func TestMCPContractLifecycle(t *testing.T) {
 		}
 	}
 
-	oldTool := feature{model.ServiceFeatureTypeMCPTool, "old"}
+	oldTool := feature{kind: model.ServiceFeatureTypeMCPTool, name: "old"}
 	first, registry := start("1.0.0", oldTool.name)
 	original := readMCPContract(t, ctx, cfg, consumer, first.Config, oldTool)
 	instances := &api.GetAllInstancesRequest{GetAllInstancesRequest: model.GetAllInstancesRequest{
@@ -221,11 +361,11 @@ func TestMCPContractLifecycle(t *testing.T) {
 	waitInstances(1)
 	stop(registry)
 	waitInstances(0)
-	if err := verifyConsoleFeatures(ctx, cfg, first.Config, original, oldTool.name); err != nil {
+	if err := verifyConsoleFeatures(ctx, cfg, first.Config, original); err != nil {
 		t.Fatalf("read contract after deregistration: %v", err)
 	}
 
-	newTool := feature{model.ServiceFeatureTypeMCPTool, "updated"}
+	newTool := feature{kind: model.ServiceFeatureTypeMCPTool, name: "updated"}
 	updated, registry := start(first.Config.ServerVersion, newTool.name)
 	latest := readMCPContract(t, ctx, cfg, consumer, updated.Config, newTool)
 	if latest.ID != original.ID || latest.ContentDigest == original.ContentDigest {
@@ -239,7 +379,7 @@ func TestMCPContractLifecycle(t *testing.T) {
 		t.Fatal("reporting an empty catalog changed the stored contract")
 	}
 
-	v2Tool := feature{model.ServiceFeatureTypeMCPTool, "v2"}
+	v2Tool := feature{kind: model.ServiceFeatureTypeMCPTool, name: "v2"}
 	v2, _ := start("2.0.0", v2Tool.name)
 	otherVersion := readMCPContract(t, ctx, cfg, consumer, v2.Config, v2Tool)
 	v1 := readMCPContract(t, ctx, cfg, consumer, empty.Config, newTool)
@@ -252,9 +392,37 @@ type echoInput struct {
 	Value string `json:"value" description:"Value to echo"`
 }
 
+type echoOutput struct {
+	Value string `json:"value" description:"Echoed value"`
+}
+
+type addInput struct {
+	Left  float64 `json:"left" description:"Left operand"`
+	Right float64 `json:"right" description:"Right operand"`
+}
+
+type addOutput struct {
+	Sum float64 `json:"sum" description:"Sum of the operands"`
+}
+
+type featureDetails struct {
+	id          string
+	description string
+	content     string
+}
+
 type feature struct {
-	kind model.ServiceFeatureType
-	name string
+	kind    model.ServiceFeatureType
+	name    string
+	details *featureDetails
+}
+
+type consoleServiceFeature struct {
+	Type        string `json:"type"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Content     string `json:"content"`
+	Status      string `json:"status"`
 }
 
 func supportsRawTools() bool {
@@ -387,10 +555,13 @@ func readMCPContract(
 		if err := json.Unmarshal([]byte(contract.Content), &content); err != nil {
 			return fmt.Errorf("decode MCP contract content: %w", err)
 		}
-		if !slices.EqualFunc(content.Features, want, func(got model.ServiceFeature, expected feature) bool {
-			return got.Type == expected.kind && got.Name == expected.name
-		}) {
-			return fmt.Errorf("MCP contract catalog=%+v, want %+v", content.Features, want)
+		if len(content.Features) != len(want) {
+			return fmt.Errorf("MCP contract feature count=%d, want %d", len(content.Features), len(want))
+		}
+		for index := range want {
+			if err := validateExpectedFeature(content.Features[index], want[index]); err != nil {
+				return err
+			}
 		}
 		queried = contract
 		return nil
@@ -398,20 +569,78 @@ func readMCPContract(
 	if err != nil {
 		t.Fatalf("query MCP Service Contract: %v", err)
 	}
+	if err := verifyConsoleFeatures(ctx, endpoint, cfg, queried); err != nil {
+		t.Fatalf("read back MCP Service Contract through Console: %v", err)
+	}
 	names := make([]string, 0, len(want))
 	for _, item := range want {
 		names = append(names, item.name)
-	}
-	if err := verifyConsoleFeatures(ctx, endpoint, cfg, queried, names...); err != nil {
-		t.Fatalf("read back MCP Service Contract through Console: %v", err)
 	}
 	t.Logf("queried MCP Service Contract: version=%s digest=%s features=%v", cfg.ServerVersion, queried.ContentDigest, names)
 	return queried
 }
 
+func validateExpectedFeature(got model.ServiceFeature, expected feature) error {
+	if got.Type != expected.kind || got.Name != expected.name {
+		return fmt.Errorf("MCP contract feature=%d/%s, want %d/%s",
+			got.Type, got.Name, expected.kind, expected.name)
+	}
+	if got.Status != model.ServiceFeatureEnabled {
+		return fmt.Errorf("MCP contract feature %d/%s status=%d, want enabled",
+			got.Type, got.Name, got.Status)
+	}
+	if expected.details == nil {
+		return nil
+	}
+	if got.ID != expected.details.id {
+		return fmt.Errorf("MCP contract feature %d/%s id=%q, want %q",
+			got.Type, got.Name, got.ID, expected.details.id)
+	}
+	if got.Description != expected.details.description {
+		return fmt.Errorf("MCP contract feature %d/%s description=%q, want %q",
+			got.Type, got.Name, got.Description, expected.details.description)
+	}
+	if !jsonEqual(got.Content, expected.details.content) {
+		return fmt.Errorf("MCP contract feature %d/%s content=%s, want %s",
+			got.Type, got.Name, got.Content, expected.details.content)
+	}
+	return nil
+}
+
+func jsonEqual(left, right string) bool {
+	var leftValue, rightValue any
+	if json.Unmarshal([]byte(left), &leftValue) != nil {
+		return false
+	}
+	if json.Unmarshal([]byte(right), &rightValue) != nil {
+		return false
+	}
+	return reflect.DeepEqual(leftValue, rightValue)
+}
+
+func consoleFeatureType(featureType model.ServiceFeatureType) (string, error) {
+	switch featureType {
+	case model.ServiceFeatureTypeMCPTool:
+		return "Service_Feature_Type_MCP_Tool", nil
+	case model.ServiceFeatureTypeMCPResource:
+		return "Service_Feature_Type_MCP_Resource", nil
+	case model.ServiceFeatureTypeMCPPrompt:
+		return "Service_Feature_Type_MCP_Prompt", nil
+	default:
+		return "", fmt.Errorf("unsupported MCP feature type %d", featureType)
+	}
+}
+
 func verifyConsoleFeatures(
-	ctx context.Context, endpoint *harness.Config, config adaptermcp.Config, contract *model.ServiceContract, wantNames ...string,
+	ctx context.Context, endpoint *harness.Config, config adaptermcp.Config,
+	contract *model.ServiceContract,
 ) error {
+	var content struct {
+		Features []model.ServiceFeature `json:"features"`
+	}
+	if err := json.Unmarshal([]byte(contract.Content), &content); err != nil {
+		return fmt.Errorf("decode MCP contract content for Console verification: %w", err)
+	}
 	query := url.Values{
 		"namespace": {config.Namespace}, "service": {config.Service}, "type": {"mcp"},
 		"protocol": {string(config.Transport)}, "version": {config.ServerVersion},
@@ -427,20 +656,45 @@ func verifyConsoleFeatures(
 		return fmt.Errorf("unexpected Console contracts: %+v", contracts)
 	}
 	query = url.Values{"id": {contracts[0].ID}}
-	var features []struct {
-		Name string `json:"name"`
-	}
+	var features []consoleServiceFeature
 	if err := endpoint.ReadConsoleData(ctx, "/naming/v1/service/contract/features", query, &features); err != nil {
 		return err
 	}
-	names := make([]string, 0, len(features))
-	for _, feature := range features {
-		names = append(names, feature.Name)
+	if len(features) != len(content.Features) {
+		return fmt.Errorf("Console feature count=%d, want %d", len(features), len(content.Features))
 	}
-	sort.Strings(names)
-	sort.Strings(wantNames)
-	if !slices.Equal(names, wantNames) {
-		return fmt.Errorf("Console features=%v, want %v", names, wantNames)
+	gotByKey := make(map[string]consoleServiceFeature, len(features))
+	for _, feature := range features {
+		key := feature.Type + "\x00" + feature.Name
+		if _, exists := gotByKey[key]; exists {
+			return fmt.Errorf("duplicate Console feature %s/%s", feature.Type, feature.Name)
+		}
+		gotByKey[key] = feature
+	}
+	for _, expected := range content.Features {
+		expectedType, err := consoleFeatureType(expected.Type)
+		if err != nil {
+			return err
+		}
+		got, exists := gotByKey[expectedType+"\x00"+expected.Name]
+		if !exists {
+			return fmt.Errorf("Console feature %s/%s is missing", expectedType, expected.Name)
+		}
+		if got.Type != expectedType || got.Name != expected.Name {
+			return fmt.Errorf("Console feature=%s/%s, want %s/%s",
+				got.Type, got.Name, expectedType, expected.Name)
+		}
+		if got.Description != expected.Description {
+			return fmt.Errorf("Console feature %s/%s description=%q, want %q",
+				got.Type, got.Name, got.Description, expected.Description)
+		}
+		if !jsonEqual(got.Content, expected.Content) {
+			return fmt.Errorf("Console feature %s/%s content=%s, want %s",
+				got.Type, got.Name, got.Content, expected.Content)
+		}
+		if got.Status != "Service_Feature_Status_Enabled" {
+			return fmt.Errorf("Console feature %s/%s status=%s", got.Type, got.Name, got.Status)
+		}
 	}
 	return nil
 }
