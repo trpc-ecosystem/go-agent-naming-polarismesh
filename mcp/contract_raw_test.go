@@ -38,7 +38,7 @@ func TestCollectContractRawToolCatalog(t *testing.T) {
 	cfg := testConfig()
 	catalog := &rawCatalogConnector{pages: map[trpcmcp.Cursor]json.RawMessage{
 		"":     json.RawMessage(`{"tools":[{"name":"numbers","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","properties":{"number":{"type":"number","exclusiveMinimum":9007199254740993}}},"outputSchema":{"type":"object","properties":{"number":{"exclusiveMaximum":7}}}}],"nextCursor":"next"}`),
-		"next": json.RawMessage(`{"tools":[{"name":"array","inputSchema":{"type":"object","properties":{"array":{"type":"array","items":false}}}}]}`),
+		"next": json.RawMessage(`{"tools":[{"name":"array","inputSchema":{"type":"object","properties":{"array":{"type":"array","items":false},"optional":{"type":["string","null"]}},"required":["array","optional"]}}]}`),
 	}}
 	connector := manageConnector(catalog, cfg.Timeout)
 	t.Cleanup(func() { require.NoError(t, connector.Close()) })
@@ -47,15 +47,21 @@ func TestCollectContractRawToolCatalog(t *testing.T) {
 	require.Len(t, contract.ServiceFeatures, 2)
 	require.Equal(t, "array", contract.ServiceFeatures[0].Name)
 	require.Contains(t, contract.ServiceFeatures[0].Content, `"items":false`)
+	require.Contains(t, contract.ServiceFeatures[0].Content, `"type":["string","null"]`)
 	require.Equal(t, "numbers", contract.ServiceFeatures[1].Name)
 	require.Contains(t, contract.ServiceFeatures[1].Content, `"exclusiveMinimum":9007199254740993`)
 	require.Contains(t, contract.ServiceFeatures[1].Content, `"exclusiveMaximum":7`)
 	require.Contains(t, contract.ServiceFeatures[1].Content, `"readOnlyHint":true`)
 
-	catalog.pages["next"] = json.RawMessage(`{"tools":[{"inputSchema":{"properties":{"array":{"items":false,"type":"array"}},"type":"object"},"name":"array"}]}`)
+	catalog.pages["next"] = json.RawMessage(`{"tools":[{"inputSchema":{"required":["array","optional"],"properties":{"optional":{"type":["string","null"]},"array":{"items":false,"type":"array"}},"type":"object"},"name":"array"}]}`)
 	reordered, err := collectContract(context.Background(), connector, cfg, true)
 	require.NoError(t, err)
-	require.Equal(t, contract.ContentDigest, reordered.ContentDigest)
+	require.Equal(t, contract.ContentDigest, reordered.ContentDigest, "object key order does not affect the digest")
+
+	catalog.pages["next"] = json.RawMessage(`{"tools":[{"name":"array","inputSchema":{"type":"object","properties":{"array":{"type":"array","items":false},"optional":{"type":["string","null"]}},"required":["optional","array"]}}]}`)
+	reordered, err = collectContract(context.Background(), connector, cfg, true)
+	require.NoError(t, err)
+	require.NotEqual(t, contract.ContentDigest, reordered.ContentDigest, "array element order is preserved in the digest")
 }
 
 func TestCollectContractRejectsIncompleteRawToolCatalog(t *testing.T) {
@@ -101,4 +107,10 @@ func TestCollectContractKeepsManualToolCompatibility(t *testing.T) {
 	contract, err := CollectContract(context.Background(), connector, testConfig())
 	require.NoError(t, err)
 	require.Len(t, contract.ServiceFeatures, 1)
+}
+
+func TestCollectContractRequiresRawToolsFromAutomaticConnector(t *testing.T) {
+	contract, err := collectContract(context.Background(), &fakeConnector{}, testConfig(), true)
+	require.ErrorIs(t, err, errRawToolsUnsupported)
+	require.Nil(t, contract)
 }

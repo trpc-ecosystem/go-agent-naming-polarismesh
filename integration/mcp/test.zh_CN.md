@@ -4,14 +4,9 @@
 
 ## 测试函数
 
-- `TestMCPMetadataContractDiscoveryAndPool` 验证注册、两个 Tool 和一个
-  Resource/Prompt 的契约正文、读回及工具调用。
+- `TestMCPMetadataContractDiscoveryAndPool` 验证注册、发现和工具调用，并检查
+  两个 Tool、两个同名 Resource 和一个 Prompt 的契约上报及读回。
 - `TestMCPContractLifecycle` 验证同版本更新、空目录跳过、版本隔离和实例反注册。
-
-默认集成包使用 `trpc-mcp-go v0.0.20`，仍会验证实例注册、发现和 Pool 工具调用，并
-跳过契约断言。使用带 `ListToolsRaw` 和会话修复的本地 SDK 时，两组测试都执行。
-可沿用 [示例里的临时模块文件](../../examples/mcp/README.zh_CN.md#运行)，
-用 `go test -modfile="$MCP_MOD_DIR/adapter.mod" -tags=integration ./integration/mcp` 运行。
 
 见 [e2e_test.go](e2e_test.go)。
 
@@ -77,8 +72,8 @@ path 和 `mcp-streamable-http` protocol。
 
 实例注册成功后，包装器连接本机 MCP 路由，读取 Tools、Resources 和 Prompts，
 并通过 `ProviderAPI` 上报 type 为 `mcp` 的契约。
-声明包含 `echo`、`add` 两个 Tool 的输入/输出 Schema、Resource metadata
-和必填的 Prompt 参数。
+声明包含 `echo`、`add` 两个 Tool 的输入和输出 Schema、两个名为 `guide` 且
+URI 不同的 Resource，以及必填的 Prompt 参数。
 
 ### [用例 1.3 Pool 发现与工具调用]
 
@@ -89,8 +84,8 @@ path 和 `mcp-streamable-http` protocol。
 
 ### [用例 1.4 Contract 查询]
 
-通过 SDK 核对正文、SHA-1 摘要和接口，并逐项比较 `echo`、`guide`、`summary`
-三条 Feature 的 ID、描述和 JSON 正文。通过 Console 按 ID 读回后，再逐项比较
+通过 SDK 核对正文、SHA-1 摘要和接口，并逐项比较五条 Feature 的 ID、描述和
+JSON 正文。通过 Console 按契约 ID 读回后，再逐项比较
 Feature 的 type、name、description、content 和启用状态。
 
 ### 契约生命周期
@@ -109,7 +104,8 @@ Feature 的 type、name、description、content 和启用状态。
 - MCP 实例 protocol 和健康状态。
 - Contract type、digest 和 interfaces。
 - Tool `echo`、`add` 的 ID、描述、输入 Schema 和输出 Schema。
-- Resource `guide` 的 ID、描述、URI、MIME type 和大小。
+- 两个 `guide` Resource 的 ID、描述、URI、MIME type，以及第一条的大小。
+  Polaris 按 URI 区分这两条记录，声明中的展示名仍为 `guide`。
 - Prompt `summary` 的 ID、描述、参数列表和必填标记。
 - Console Feature 的 type、name、description、content 和启用状态。
 - Pool 发现和工具调用成功。
@@ -122,11 +118,10 @@ Feature 的 type、name、description、content 和启用状态。
 
 ## 运行
 
-自动上报联调需要包含修复的 MCP SDK。按 [MCP 示例](../../examples/mcp/README.zh_CN.md)
-准备临时模块文件，在适配仓根目录运行：
+在适配仓根目录运行，并填入可访问的 Polaris 地址。
 
 ```bash
 GOWORK=off POLARIS_SERVER=your-polaris-host \
-  go test -modfile="$MCP_MOD_DIR/adapter.mod" -tags=integration \
+  go test -tags=integration \
   -count=1 -v -timeout=10m ./integration/mcp
 ```

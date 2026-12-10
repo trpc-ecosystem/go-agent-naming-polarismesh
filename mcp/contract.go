@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -28,7 +29,8 @@ import (
 )
 
 const (
-	mcpContractType = "mcp"
+	mcpContractType  = "mcp"
+	resourceIDPrefix = "resource:"
 
 	// Polaris stores interface methods in VARCHAR(32). MCP notification method
 	// names can exceed that limit, so they are preserved in contract content.
@@ -84,8 +86,10 @@ func collectContract(
 		return nil, err
 	}
 	interfaces, notifications := contractInterfaces(config, capabilities)
-	if len(interfaces) > 0 && utf8.RuneCountInString(interfaces[0].Path) > maxContractInterfacePathRunes {
-		return nil, fmt.Errorf("MCP contract endpoint path exceeds %d characters", maxContractInterfacePathRunes)
+	for _, descriptor := range interfaces {
+		if utf8.RuneCountInString(descriptor.Path) > maxContractInterfacePathRunes {
+			return nil, fmt.Errorf("MCP contract endpoint path exceeds %d characters", maxContractInterfacePathRunes)
+		}
 	}
 	contract := &model.ServiceContract{
 		GetServiceContractRequest: model.GetServiceContractRequest{
@@ -251,11 +255,7 @@ func collectFeatures(
 	requireCompleteLists bool,
 ) ([]*model.ServiceFeature, error) {
 	var features []*model.ServiceFeature
-	type featureKey struct {
-		kind model.ServiceFeatureType
-		name string
-	}
-	seen := make(map[featureKey]struct{})
+	seen := make(map[string]struct{})
 	addFeature := func(feature *model.ServiceFeature) error {
 		if len(features) == model.MaxServiceContractFeatures {
 			return fmt.Errorf("MCP server exposes more than %d contract features", model.MaxServiceContractFeatures)
@@ -263,11 +263,10 @@ func collectFeatures(
 		if err := validateContractFeature(feature); err != nil {
 			return err
 		}
-		key := featureKey{kind: feature.Type, name: feature.Name}
-		if _, exists := seen[key]; exists {
-			return fmt.Errorf("duplicate MCP contract feature name %q for type %d", feature.Name, feature.Type)
+		if _, exists := seen[feature.ID]; exists {
+			return fmt.Errorf("duplicate MCP contract feature ID %q", feature.ID)
 		}
-		seen[key] = struct{}{}
+		seen[feature.ID] = struct{}{}
 		features = append(features, feature)
 		return nil
 	}
@@ -313,16 +312,19 @@ func collectFeatures(
 		if requireCompleteLists && result.Resources == nil {
 			return nil, errors.New("MCP resource catalog is missing its resources array")
 		}
-		for index := range result.Resources {
-			content, err := json.Marshal(result.Resources[index])
+		for _, resource := range result.Resources {
+			if strings.TrimSpace(resource.URI) == "" {
+				return nil, fmt.Errorf("MCP resource %q is missing its URI", resource.Name)
+			}
+			content, err := json.Marshal(resource)
 			if err != nil {
 				return nil, err
 			}
 			if err := addFeature(&model.ServiceFeature{
-				ID:          "resource:" + result.Resources[index].URI,
+				ID:          resourceIDPrefix + resource.URI,
 				Type:        model.ServiceFeatureTypeMCPResource,
-				Name:        result.Resources[index].Name,
-				Description: result.Resources[index].Description,
+				Name:        resource.Name,
+				Description: resource.Description,
 				Content:     string(content),
 				Status:      model.ServiceFeatureEnabled,
 			}); err != nil {
@@ -392,12 +394,37 @@ func collectFeatures(
 		if features[i].Type != features[j].Type {
 			return features[i].Type < features[j].Type
 		}
-		if features[i].ID != features[j].ID {
-			return features[i].ID < features[j].ID
-		}
-		return features[i].Name < features[j].Name
+		return features[i].ID < features[j].ID
 	})
+	setResourceFeatureNames(features)
 	return features, nil
+}
+
+// Polaris stores features by type and name. Use the URI as the stored name
+// when resources share a display name, which remains available in Content.
+func setResourceFeatureNames(features []*model.ServiceFeature) {
+	names := make(map[string]int)
+	for _, feature := range features {
+		if feature.Type == model.ServiceFeatureTypeMCPResource {
+			names[strings.TrimRight(feature.Name, " ")]++
+		}
+	}
+	for _, feature := range features {
+		if feature.Type != model.ServiceFeatureTypeMCPResource || names[strings.TrimRight(feature.Name, " ")] < 2 {
+			continue
+		}
+		uri := strings.TrimPrefix(feature.ID, resourceIDPrefix)
+		name := uri
+		if utf8.RuneCountInString(name) > model.MaxMetadataKeyRunes || names[strings.TrimRight(name, " ")] > 0 {
+			prefix := fmt.Sprintf("resource:sha256:%x", sha256.Sum256([]byte(uri)))
+			name = prefix
+			for suffix := 2; names[name] > 0; suffix++ {
+				name = fmt.Sprintf("%s-%d", prefix, suffix)
+			}
+		}
+		feature.Name = name
+		names[strings.TrimRight(name, " ")] = 1
+	}
 }
 
 func listContractTools(
@@ -501,6 +528,7 @@ func toolContractFeature(declaration json.RawMessage, validateSchema bool) (*mod
 	}, nil
 }
 
+// MCP requires object-typed root schemas. Keep nested JSON Schema values intact.
 func validateToolSchema(tool, field string, value interface{}) error {
 	schema, ok := value.(map[string]interface{})
 	if !ok || schema["type"] != "object" {

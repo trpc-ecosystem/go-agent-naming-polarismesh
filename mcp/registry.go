@@ -29,9 +29,10 @@ import (
 // Prepare the base registry with PrepareRegistryConfig for the same single
 // network endpoint. localEndpoint is the address used for contract collection,
 // which may differ from the advertised endpoint. The MCP handler must be ready
-// before Register is called. Pass a newly created, dedicated base registry so
-// WrapRegistry can install the validator on its Provider before use. Call
-// Register and Deregister through the returned registry.
+// before Register is called. When contract reporting is enabled, WrapRegistry
+// replaces base.Provider with a validator that delegates to the original
+// provider. Pass a newly created registry dedicated to this endpoint during
+// setup, then call Register and Deregister through the returned registry.
 func (s *PreparedServer) WrapRegistry(
 	ctx context.Context, base *polarisregistry.Registry, localEndpoint string,
 ) (trpcregistry.Registry, error) {
@@ -70,6 +71,7 @@ func (s *PreparedServer) WrapRegistry(
 	if _, wrapped := base.Provider.(*contractRegistrationProvider); wrapped {
 		return nil, errors.New("polaris registry already has an MCP contract wrapper")
 	}
+	// Validate the request produced by this registry after it applies its snapshot.
 	base.Provider = &contractRegistrationProvider{ProviderAPI: base.Provider, config: mcpConfig}
 	return &contractRegistry{base: base, ctx: ctx, config: mcpConfig, localEndpoint: localURL.String()}, nil
 }
@@ -166,6 +168,8 @@ func (r *contractRegistry) Register(service string, options ...trpcregistry.Opti
 	defer r.mu.Unlock()
 	sdk := r.base.SDKContext()
 	reportEnabled := contractReportingEnabled(sdk)
+	// The catalog client is created by NewClient. The registry's ProviderAPI
+	// only handles Polaris registration and contract writes.
 	supportsRawTools := sdkSupportsRawTools()
 	if reportEnabled && !supportsRawTools && r.config.ContractReportPolicy != ContractReportWarn {
 		return fmt.Errorf("report MCP Service Contract %s/%s: %w", r.config.Namespace, service, errRawToolsUnsupported)

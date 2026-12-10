@@ -5,16 +5,10 @@ English | [Chinese](test.zh_CN.md)
 ## Tests
 
 - `TestMCPMetadataContractDiscoveryAndPool` verifies registration, contract
-  reporting for two Tools plus a Resource and Prompt, discovery, and tool calls.
+  reporting for two Tools, two Resources with the same display name, and one
+  Prompt. It also verifies discovery and tool calls.
 - `TestMCPContractLifecycle` verifies same-version updates, empty catalogs,
   version isolation, and instance deregistration.
-
-The default integration package uses `trpc-mcp-go v0.0.20`. It verifies
-registration, discovery, and Pool tool calls and skips the contract assertions.
-Both tests exercise contract reporting with a local SDK build that includes
-`ListToolsRaw` and the session fixes. Use the
-[example's temporary module file](../../examples/mcp/README.md#run) and run
-`go test -modfile="$MCP_MOD_DIR/adapter.mod" -tags=integration ./integration/mcp`.
 
 See [e2e_test.go](e2e_test.go).
 
@@ -82,8 +76,8 @@ version, endpoint path, and `mcp-streamable-http` protocol.
 
 The wrapper connects to the local MCP route after registration, lists Tools,
 Resources, and Prompts, and reports a contract of type `mcp` through `ProviderAPI`.
-The declarations include `echo` and `add` Tool input/output schemas, Resource
-metadata, and a required Prompt argument.
+The declarations include `echo` and `add` Tool input/output schemas, two
+`guide` Resources with distinct URIs, and a required Prompt argument.
 
 ### [case 1.3 Pool discovery and Tool call]
 
@@ -118,7 +112,9 @@ The test asserts:
 - MCP instance protocol and health.
 - Contract type, digest, and interfaces.
 - Tools `echo` and `add` IDs, descriptions, input schemas, and output schemas.
-- Resource `guide` ID, description, URI, MIME type, and size.
+- Both `guide` Resources' IDs, descriptions, URIs, and MIME types, including
+  the first Resource's size. Polaris stores each under its URI and retains the
+  display name in the declaration.
 - Prompt `summary` ID, description, arguments, and required flag.
 - Console feature type, name, description, content, and enabled status.
 - Pool discovery and successful Tool call.
@@ -132,11 +128,10 @@ Retained mode runs the discovery test and defers its cleanup until signalled.
 
 ## Run
 
-Prepare the temporary module file with the patched SDK as shown in the
-[MCP example](../../examples/mcp/README.md). Run from the adapter repository:
+Run from the adapter repository with a reachable Polaris server.
 
 ```bash
 GOWORK=off POLARIS_SERVER=your-polaris-host \
-  go test -modfile="$MCP_MOD_DIR/adapter.mod" -tags=integration \
+  go test -tags=integration \
   -count=1 -v -timeout=10m ./integration/mcp
 ```

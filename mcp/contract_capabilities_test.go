@@ -15,6 +15,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -184,6 +185,59 @@ func (*failingCapabilityConnector) ListTools(context.Context, *trpcmcp.ListTools
 func TestDeclaredContractCapabilityErrorIsNotIgnored(t *testing.T) {
 	_, err := CollectContract(context.Background(), &failingCapabilityConnector{fakeConnector: &fakeConnector{}}, testConfig())
 	require.True(t, errors.Is(err, context.DeadlineExceeded))
+}
+
+type resourceCatalogConnector struct {
+	fakeConnector
+	pages map[trpcmcp.Cursor]*trpcmcp.ListResourcesResult
+}
+
+func (*resourceCatalogConnector) ServerCapabilities() (trpcmcp.ServerCapabilities, bool) {
+	return trpcmcp.ServerCapabilities{Resources: &trpcmcp.ResourcesCapability{}}, true
+}
+
+func (c *resourceCatalogConnector) ListResources(
+	_ context.Context, req *trpcmcp.ListResourcesRequest,
+) (*trpcmcp.ListResourcesResult, error) {
+	return c.pages[req.Params.Cursor], nil
+}
+
+func TestCollectContractDistinguishesResourceURIs(t *testing.T) {
+	const prod = "file:///prod/config.json"
+	const staging = "file:///staging/config.json"
+	longURI := "file:///" + strings.Repeat("x", model.MaxMetadataKeyRunes)
+	// Reserve prod's URI as another resource's display name to exercise the
+	// fallback for URI-derived names already in use.
+	first := &trpcmcp.ListResourcesResult{Resources: []trpcmcp.Resource{
+		{Name: "config", URI: longURI},
+		{Name: "config", URI: staging},
+	}}
+	first.NextCursor = "next"
+	next := &trpcmcp.ListResourcesResult{Resources: []trpcmcp.Resource{
+		{Name: "config", URI: prod},
+		{Name: prod, URI: "file:///guide"},
+	}}
+	connector := &resourceCatalogConnector{pages: map[trpcmcp.Cursor]*trpcmcp.ListResourcesResult{"": first, "next": next}}
+	contract, err := collectContract(context.Background(), connector, testConfig(), true)
+	require.NoError(t, err)
+	require.Len(t, contract.ServiceFeatures, 4)
+	require.Equal(t, prod, contract.ServiceFeatures[0].Name, "keep a unique display name")
+	require.Equal(t, staging, contract.ServiceFeatures[2].Name, "use the URI for a shared display name")
+	for _, feature := range []*model.ServiceFeature{contract.ServiceFeatures[1], contract.ServiceFeatures[3]} {
+		require.Regexp(t, "^resource:sha256:[0-9a-f]{64}$", feature.Name)
+		require.Contains(t, feature.Content, `"name":"config"`)
+	}
+	require.NotEqual(t, contract.ServiceFeatures[1].Name, contract.ServiceFeatures[3].Name)
+
+	first.Resources, next.Resources = next.Resources, first.Resources
+	reordered, err := collectContract(context.Background(), connector, testConfig(), true)
+	require.NoError(t, err)
+	require.Equal(t, contract.ContentDigest, reordered.ContentDigest)
+
+	next.Resources = append(next.Resources, trpcmcp.Resource{Name: "another name", URI: prod})
+	repeated, err := collectContract(context.Background(), connector, testConfig(), true)
+	require.ErrorContains(t, err, "duplicate MCP contract feature ID")
+	require.Nil(t, repeated)
 }
 
 type emptyCapabilityConnector struct{ *fakeConnector }

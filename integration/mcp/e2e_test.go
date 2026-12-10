@@ -83,6 +83,12 @@ func TestMCPMetadataContractDiscoveryAndPool(t *testing.T) {
 			MimeType:    "text/plain",
 			Size:        42,
 		}, nil)
+		server.RegisterResource(&trpcmcp.Resource{
+			Name:        "guide",
+			URI:         "file:///more/guide.txt",
+			Description: "Read the extended integration guide",
+			MimeType:    "text/plain",
+		}, nil)
 		server.RegisterPrompt(&trpcmcp.Prompt{
 			Name:        "summary",
 			Description: "Summarize a value",
@@ -198,7 +204,6 @@ func TestMCPMetadataContractDiscoveryAndPool(t *testing.T) {
 	}
 
 	t.Run("contract", func(t *testing.T) {
-		requireRawToolsSDK(t)
 		readMCPContract(t, ctx, cfg, consumer, mcpConfig,
 			feature{
 				kind: model.ServiceFeatureTypeMCPTool,
@@ -274,7 +279,7 @@ func TestMCPMetadataContractDiscoveryAndPool(t *testing.T) {
 			},
 			feature{
 				kind: model.ServiceFeatureTypeMCPResource,
-				name: "guide",
+				name: "file:///guide.txt",
 				details: &featureDetails{
 					id:          "resource:file:///guide.txt",
 					description: "Read the integration guide",
@@ -284,6 +289,20 @@ func TestMCPMetadataContractDiscoveryAndPool(t *testing.T) {
 						"description":"Read the integration guide",
 						"mimeType":"text/plain",
 						"size":42
+					}`,
+				},
+			},
+			feature{
+				kind: model.ServiceFeatureTypeMCPResource,
+				name: "file:///more/guide.txt",
+				details: &featureDetails{
+					id:          "resource:file:///more/guide.txt",
+					description: "Read the extended integration guide",
+					content: `{
+						"name":"guide",
+						"uri":"file:///more/guide.txt",
+						"description":"Read the extended integration guide",
+						"mimeType":"text/plain"
 					}`,
 				},
 			},
@@ -312,7 +331,6 @@ func TestMCPMetadataContractDiscoveryAndPool(t *testing.T) {
 }
 
 func TestMCPContractLifecycle(t *testing.T) {
-	requireRawToolsSDK(t)
 	cfg := harness.Load(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
@@ -425,30 +443,14 @@ type consoleServiceFeature struct {
 	Status      string `json:"status"`
 }
 
-func supportsRawTools() bool {
-	_, ok := any((*trpcmcp.Client)(nil)).(interface {
-		ListToolsRaw(context.Context, *trpcmcp.ListToolsRequest) (json.RawMessage, error)
-	})
-	return ok
-}
-
-func requireRawToolsSDK(t *testing.T) {
-	t.Helper()
-	if !supportsRawTools() {
-		t.Skip("contract reporting requires trpc-mcp-go with ListToolsRaw")
-	}
-}
-
 func setupMCPService(t *testing.T, endpoint *harness.Config, service string, versions ...string) api.SDKContext {
 	t.Helper()
 	if err := endpoint.EnsureService(service, model.ServiceTypeMCPServer); err != nil {
 		t.Fatalf("ensure MCP service: %v", err)
 	}
 	t.Cleanup(func() {
-		if supportsRawTools() {
-			if err := endpoint.DeleteMCPContracts(service, string(adaptermcp.TransportStreamableHTTP), versions...); err != nil {
-				t.Errorf("delete MCP contracts for %s: %v", service, err)
-			}
+		if err := endpoint.DeleteMCPContracts(service, string(adaptermcp.TransportStreamableHTTP), versions...); err != nil {
+			t.Errorf("delete MCP contracts for %s: %v", service, err)
 		}
 		if err := endpoint.DeleteService(service, model.ServiceTypeMCPServer); err != nil {
 			t.Logf("delete MCP service %s: %v", service, err)
@@ -483,9 +485,6 @@ func startMCP(
 	cfg.Host = "127.0.0.1"
 	cfg.Port = listener.Addr().(*net.TCPAddr).Port
 	cfg.Timeout = endpoint.RequestTimeout
-	if !supportsRawTools() {
-		cfg.ContractReportPolicy = adaptermcp.ContractReportWarn
-	}
 	prepared, err := adaptermcp.PrepareServer(ctx, cfg)
 	if err != nil {
 		t.Fatalf("prepare MCP server metadata: %v", err)

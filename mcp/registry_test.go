@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -90,7 +91,7 @@ func TestWrapRegistryStartup(t *testing.T) {
 				t.Skip("requires the published SDK without ListToolsRaw")
 			}
 			if !test.legacySDK && (test.wantCollect || test.cancelled) && !sdkSupportsRawTools() {
-				t.Skip("requires the SDK development branch with ListToolsRaw")
+				t.Skip("requires the SDK with ListToolsRaw")
 			}
 			cfg := testConfig()
 			cfg.ContractReportPolicy = test.policy
@@ -335,6 +336,29 @@ func TestWrapRegistryValidatesStaticEndpoint(t *testing.T) {
 	}
 }
 
+func TestWrapRegistryRejectsReusingBase(t *testing.T) {
+	cfg := testConfig()
+	prepared, err := PrepareServer(context.Background(), cfg)
+	require.NoError(t, err)
+	registryConfig, err := PrepareRegistryConfig(polarisregistry.Config{
+		Namespace: cfg.Namespace, ServiceName: cfg.Service, EnableRegister: true, DisableHealthCheck: true,
+	}, cfg)
+	require.NoError(t, err)
+	provider := newContractRegistryProvider(true)
+	base, err := polarisregistry.NewRegistry(provider, registryConfig)
+	require.NoError(t, err)
+
+	_, err = prepared.WrapRegistry(context.Background(), base, prepared.Endpoint)
+	require.NoError(t, err)
+	validator, ok := base.Provider.(*contractRegistrationProvider)
+	require.True(t, ok)
+	require.Same(t, provider, validator.ProviderAPI)
+
+	_, err = prepared.WrapRegistry(context.Background(), base, prepared.Endpoint)
+	require.ErrorContains(t, err, "already has an MCP contract wrapper")
+	require.Same(t, validator, base.Provider)
+}
+
 type contractRegistryProvider struct {
 	api.ProviderAPI
 	sdk              api.SDKContext
@@ -395,7 +419,7 @@ func (s contractRegistrySDK) GetValueContext() polarissdk.ValueContext { return 
 
 func TestWrapRegistrySessionCleanupHonorsStartupBudget(t *testing.T) {
 	if !sdkSupportsRawTools() {
-		t.Skip("requires the SDK development branch with ListToolsRaw")
+		t.Skip("requires the SDK with ListToolsRaw")
 	}
 
 	for _, phase := range []string{trpcmcp.MethodNotificationsInitialized, trpcmcp.MethodToolsList} {
@@ -483,7 +507,11 @@ func TestWrapRegistrySessionCleanupHonorsStartupBudget(t *testing.T) {
 					require.NoError(t, err)
 					require.Zero(t, provider.deregisters)
 				} else {
-					require.ErrorIs(t, err, context.DeadlineExceeded)
+					// On Go 1.21 the HTTP header deadline can return a net.Error
+					// before the context deadline, without wrapping it.
+					var timeoutErr net.Error
+					require.ErrorAs(t, err, &timeoutErr)
+					require.True(t, timeoutErr.Timeout(), "expected a startup timeout, got %v", err)
 					require.Equal(t, 1, provider.deregisters)
 				}
 				select {
