@@ -71,7 +71,7 @@ func (i *polarisAgentInvoker) invoke(
 		owner, _ := lister.(api.ConsumerAPI)
 		if i.runtime.requiresContextLister(ctx, owner) {
 			return nil, errors.New(
-				"Agent catalog credentials require a context-aware instance lister")
+				"agent catalog credentials require a context-aware instance lister")
 		}
 	}
 	resolver := adapternaming.NewResolver(adapternaming.ResolverOptions{

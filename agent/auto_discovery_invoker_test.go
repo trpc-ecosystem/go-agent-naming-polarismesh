@@ -445,8 +445,8 @@ func TestPolarisAgentInvokerVerifiesActualInstanceOrigin(t *testing.T) {
 		t.Run(origin.Namespace+"/"+origin.Service, func(t *testing.T) {
 			lister := newA2ATestLister(t)
 			instance := lister.response.Instances[0].(*modelpb.InstanceInProto)
-			instance.Instance.Namespace = wrapperspb.String(origin.Namespace)
-			instance.Instance.Service = wrapperspb.String(origin.Service)
+			instance.Namespace = wrapperspb.String(origin.Namespace)
+			instance.Service = wrapperspb.String(origin.Service)
 			require.Equal(t, "Production", instance.GetNamespace())
 			require.Equal(t, "customer-agent", instance.GetService())
 			invoker := &polarisAgentInvoker{

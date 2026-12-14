@@ -811,7 +811,7 @@ func (d *AutoDiscovery) invokeCandidate(
 	}
 	defer cancel()
 	if admit == nil && search == nil {
-		return invokeAgentOutput{}, errors.New("Agent invocation requires a candidate or fallback admission")
+		return invokeAgentOutput{}, errors.New("agent invocation requires a candidate or fallback admission")
 	}
 	if search != nil {
 		if search.credential != credentialForCatalog(callCtx) {

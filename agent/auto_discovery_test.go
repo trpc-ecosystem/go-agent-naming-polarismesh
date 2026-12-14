@@ -954,9 +954,10 @@ func TestAutoDiscoveryRequiresInvocationContext(t *testing.T) {
 	callable := discovery.Tools()[0].(tool.CallableTool)
 	_, err = callable.Call(context.Background(), []byte(`{"query":"billing"}`))
 	require.ErrorContains(t, err, "invocation context")
-	_, err = discovery.DiscoverSubAgents(nil, "billing", nil)
+	var nilContext context.Context
+	_, err = discovery.DiscoverSubAgents(nilContext, "billing", nil)
 	require.ErrorContains(t, err, "requires a context")
-	_, err = callable.Call(nil, []byte(`{"query":"billing"}`))
+	_, err = callable.Call(nilContext, []byte(`{"query":"billing"}`))
 	require.ErrorContains(t, err, "requires a context")
 	require.Empty(t, catalog.contexts)
 }
