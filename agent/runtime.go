@@ -342,6 +342,7 @@ func (r *Runtime) Resolver() (*adapternaming.Resolver, error) {
 			Service:   r.config.ServiceName,
 			Timeout:   r.config.PolarisRequestTimeout,
 			Lister:    r.consumerAPI,
+			MaxHops:   r.config.AutoDiscovery.MaxHops,
 		})
 	}
 	return r.resolver, nil

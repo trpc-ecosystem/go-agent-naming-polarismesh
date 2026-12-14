@@ -31,6 +31,7 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/agent"
 	a2aagent "trpc.group/trpc-go/trpc-agent-go/agent/a2aagent/v1"
 	"trpc.group/trpc-go/trpc-agent-naming-polarismesh/agentcard"
+	"trpc.group/trpc-go/trpc-agent-naming-polarismesh/internal/agentchain"
 	"trpc.group/trpc-go/trpc-agent-naming-polarismesh/internal/testutil"
 	agentcardtest "trpc.group/trpc-go/trpc-agent-naming-polarismesh/internal/testutil/agentcard"
 )
@@ -892,6 +893,63 @@ func TestResolverStaleResolveCannotRestoreRemovedInstance(t *testing.T) {
 
 type tenantCaptureTransport struct {
 	tenants chan string
+}
+
+type chainCaptureTransport struct {
+	headers chan http.Header
+}
+
+func (t chainCaptureTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	t.headers <- request.Header.Clone()
+	return jsonRPCResponseTransport{}.RoundTrip(request)
+}
+
+func TestKnownServiceRemoteAgentConsumesTrustedHop(t *testing.T) {
+	lister := &testutil.FakeInstanceLister{Responses: []*model.InstancesResponse{
+		testutil.InstancesResponse(testutil.InstanceWithMetadata(
+			"instance", "127.0.0.1", 18080, true, false, agentcardtest.CardMetadata(t, "127.0.0.1", 18080))),
+	}}
+	resolver := NewResolver(ResolverOptions{
+		Namespace: "Production",
+		Service:   "customer-agent",
+		Lister:    lister,
+		MaxHops:   3,
+	})
+	t.Cleanup(func() { _ = resolver.Close() })
+	transport := chainCaptureTransport{headers: make(chan http.Header, 4)}
+	remote, err := resolver.NewRemoteAgent(context.Background(), "caller", func(context.Context) ([]a2aagent.Option, error) {
+		return []a2aagent.Option{
+			a2aagent.WithCustomA2AConverter(testA2AMessageConverter{}),
+			a2aagent.WithA2AClientExtraOptions(a2aclient.WithHTTPClient(&http.Client{Transport: transport})),
+		}, nil
+	})
+	require.NoError(t, err)
+
+	parent := agentchain.Context{ID: "trusted-chain", HopCount: 2, MaxHops: 5}
+	ctx := agentchain.WithContext(context.Background(), parent)
+	runOptions := agent.RunOptions{A2ARequestOptions: []any{
+		a2aclient.WithRequestHeader(strings.ToLower(agentchain.HeaderMaxHops), "5"),
+		a2aclient.WithRequestHeader(strings.ToLower(agentchain.HeaderHopCount), "0"),
+	}}
+	invocation := agent.NewInvocation(agent.WithInvocationRunOptions(runOptions))
+	events, err := remote.Run(ctx, invocation)
+	require.NoError(t, err)
+	for event := range events {
+		require.Nil(t, event.Error)
+	}
+	select {
+	case headers := <-transport.headers:
+		actual, present, err := agentchain.ParseHeaders(headers)
+		require.NoError(t, err)
+		require.True(t, present)
+		require.Equal(t, agentchain.Context{ID: "trusted-chain", HopCount: 3, MaxHops: 3}, actual)
+	default:
+		t.Fatal("known service did not receive an A2A request")
+	}
+	parent.HopCount = 3
+	_, err = remote.Run(agentchain.WithContext(context.Background(), parent), agent.NewInvocation())
+	require.ErrorContains(t, err, "hop limit reached")
+	require.Empty(t, transport.headers)
 }
 
 func (transport tenantCaptureTransport) RoundTrip(request *http.Request) (*http.Response, error) {

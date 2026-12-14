@@ -88,6 +88,18 @@ func Headers(chain Context) map[string]string {
 	}
 }
 
+// SetHeaders replaces all case variants of the delegation headers.
+func SetHeaders(header http.Header, chain Context) {
+	for name, value := range Headers(chain) {
+		for key := range header {
+			if strings.EqualFold(key, name) {
+				delete(header, key)
+			}
+		}
+		header.Set(name, value)
+	}
+}
+
 // ParseHeaders parses a complete delegation chain from HTTP headers.
 func ParseHeaders(header http.Header) (Context, bool, error) {
 	values := [][]string{

@@ -23,6 +23,7 @@ import (
 
 	"github.com/polarismesh/polaris-go/api"
 	polarisconfig "github.com/polarismesh/polaris-go/pkg/config"
+	frameworkagent "trpc.group/trpc-go/trpc-agent-go/agent"
 	"trpc.group/trpc-go/trpc-agent-go/agent/llmagent"
 	"trpc.group/trpc-go/trpc-agent-go/model"
 	"trpc.group/trpc-go/trpc-agent-go/model/openai"
@@ -94,8 +95,10 @@ func run() error {
 		*service,
 		llmagent.WithModel(openai.New(*modelName)),
 		llmagent.WithInstruction(
-			"When another Agent is needed, call discover_agents first, then invoke_agent "+
-				"with a candidate_id from the latest result."),
+			"When another Agent is needed, use a service-name keyword such as refund or order "+
+				"in discover_agents. Invoke only a candidate_id from the latest results. "+
+				"If discovery returned a fallback, use its status and text."),
+		llmagent.WithAgentCallbacks(frameworkagent.NewCallbacks().RegisterBeforeAgent(discovery.BeforeAgent)),
 		llmagent.WithTools(discovery.Tools()),
 		llmagent.WithToolFilter(discovery.ToolFilter()),
 	)
@@ -106,8 +109,11 @@ func run() error {
 		return fmt.Errorf("run coordinator: %w", err)
 	}
 	for event := range events {
-		if event == nil || event.Response == nil || event.Error != nil {
+		if event == nil || event.Response == nil {
 			continue
+		}
+		if event.Error != nil {
+			return fmt.Errorf("coordinator stopped: %s", event.Error.Message)
 		}
 		for _, choice := range event.Choices {
 			if choice.Message.Content != "" {
@@ -115,7 +121,7 @@ func run() error {
 			}
 		}
 	}
-	return nil
+	return ctx.Err()
 }
 
 func envOrDefault(key, fallback string) string {

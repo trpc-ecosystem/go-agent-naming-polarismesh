@@ -127,7 +127,8 @@ func newAutoDiscoveryRuntime(t *testing.T, catalog AgentCatalog, mutate func(*ad
 }
 
 func newAutoInvocationContext() context.Context {
-	return frameworkagent.NewInvocationContext(context.Background(), frameworkagent.NewInvocation())
+	return frameworkagent.NewInvocationContext(context.Background(), frameworkagent.NewInvocation(
+		frameworkagent.WithInvocationMessage(frameworkmodel.NewUserMessage("original task"))))
 }
 
 func callAutoDiscoveryTool(
@@ -382,7 +383,7 @@ func TestAutoDiscoveryRevalidatesCandidateBeforeInvocation(t *testing.T) {
 		{
 			name:     "catalog unavailable",
 			err:      model.NewSDKError(model.ErrCodeNetworkError, nil, "unavailable"),
-			expected: InvocationStatusCandidateUnavailable,
+			expected: InvocationStatusRevalidationFailed,
 		},
 	}
 	for _, test := range tests {
@@ -413,11 +414,12 @@ func TestAutoDiscoveryRevalidatesCandidateBeforeInvocation(t *testing.T) {
 
 func TestAutoDiscoveryStaticFallbackSkipsCatalogRevalidation(t *testing.T) {
 	catalog := &fakeAgentCatalog{err: model.NewSDKError(model.ErrCodeNetworkError, nil, "unavailable")}
-	invoker := &fakeAgentInvoker{result: &AgentInvocationResult{Status: InvocationStatusCompleted}}
+	invoker := &fakeAgentInvoker{result: &AgentInvocationResult{Status: InvocationStatusCompleted, Text: "fallback result"}}
 	runtime := newAutoDiscoveryRuntime(t, catalog, nil)
 	discovery, err := runtime.NewAutoDiscovery(
 		WithAutoDiscoveryInvoker(invoker),
-		WithStaticFallback(func(context.Context, string) (StaticAgent, bool) {
+		WithStaticFallback(func(_ context.Context, task string) (StaticAgent, bool) {
+			require.Equal(t, "original task", task)
 			return StaticAgent{Namespace: "Production", Service: "static-agent"}, true
 		}),
 	)
@@ -426,14 +428,52 @@ func TestAutoDiscoveryStaticFallbackSkipsCatalogRevalidation(t *testing.T) {
 	search, err := callAutoDiscoveryToolInContext(t, ctx, discovery.Tools(), DiscoverAgentsToolName,
 		discoverAgentsInput{Query: "billing"})
 	require.NoError(t, err)
-	candidateID := search.(discoverAgentsOutput).Candidates[0].CandidateID
+	output := search.(discoverAgentsOutput)
+	require.Empty(t, output.Candidates)
+	require.Equal(t, DiscoveryReasonStaticFallback, output.Reason)
+	require.NotNil(t, output.Fallback)
+	require.Equal(t, InvocationStatusCompleted, output.Fallback.Status)
+	require.Equal(t, "fallback result", output.Fallback.Text)
+	require.Empty(t, output.Fallback.CandidateID)
 
-	result, err := callAutoDiscoveryToolInContext(t, ctx, discovery.Tools(), InvokeAgentToolName,
-		invokeAgentInput{CandidateID: candidateID, Task: "refund"})
+	search, err = callAutoDiscoveryToolInContext(t, ctx, discovery.Tools(), DiscoverAgentsToolName,
+		discoverAgentsInput{Query: "rewritten task"})
 	require.NoError(t, err)
-	require.Equal(t, InvocationStatusCompleted, result.(invokeAgentOutput).Status)
+	require.Empty(t, search.(discoverAgentsOutput).Candidates)
+	require.Nil(t, search.(discoverAgentsOutput).Fallback)
 	require.Len(t, invoker.Requests(), 1)
 	require.Equal(t, "static", invoker.Requests()[0].Candidate.Source)
+	require.Equal(t, "original task", invoker.Requests()[0].Task)
+	require.Equal(t, 1, invoker.Requests()[0].Chain.HopCount)
+	require.Len(t, catalog.contexts, 2)
+}
+
+func TestAutoDiscoveryFallbackDoesNotReplayAfterUncertainSend(t *testing.T) {
+	catalog := &fakeAgentCatalog{err: model.NewSDKError(model.ErrCodeNetworkError, nil, "unavailable")}
+	invoker := &fakeAgentInvoker{err: errors.New("response lost")}
+	discovery, err := newAutoDiscoveryRuntime(t, catalog, nil).NewAutoDiscovery(
+		WithAutoDiscoveryInvoker(invoker),
+		WithStaticFallback(func(context.Context, string) (StaticAgent, bool) {
+			return StaticAgent{Namespace: "Production", Service: "static-agent"}, true
+		}),
+	)
+	require.NoError(t, err)
+	ctx := newAutoInvocationContext()
+	limited := agentchain.WithContext(ctx, ChainContext{ID: "test-chain", HopCount: 3, MaxHops: 3})
+	output, err := discovery.discover(limited, discoverAgentsInput{Query: "rewritten task"})
+	require.NoError(t, err)
+	require.NotNil(t, output.Fallback)
+	require.Equal(t, InvocationStatusHopLimitExceeded, output.Fallback.Status)
+	require.Empty(t, invoker.Requests())
+
+	output, err = discovery.discover(ctx, discoverAgentsInput{Query: "rewritten task"})
+	require.NoError(t, err)
+	require.NotNil(t, output.Fallback)
+	require.Equal(t, InvocationStatusInvocationFailed, output.Fallback.Status)
+	output, err = discovery.discover(ctx, discoverAgentsInput{Query: "rewritten task"})
+	require.NoError(t, err)
+	require.Nil(t, output.Fallback)
+	require.Len(t, invoker.Requests(), 1)
 }
 
 func TestAutoDiscoveryBuildsLazySubAgents(t *testing.T) {
@@ -493,12 +533,36 @@ func TestAutoDiscoveryNewSearchInvalidatesLazySubAgent(t *testing.T) {
 	require.Empty(t, invoker.Requests())
 }
 
+func TestAutoDiscoveryLazySubAgentEnforcesStaticMatchAndTaskLimit(t *testing.T) {
+	type staticMatchKey struct{}
+	catalog := &fakeAgentCatalog{response: catalogResponse(catalogService("billing-refunds"))}
+	invoker := &fakeAgentInvoker{}
+	discovery, err := newAutoDiscoveryRuntime(t, catalog, nil).NewAutoDiscovery(
+		WithAutoDiscoveryInvoker(invoker),
+		WithStaticTargetMatcher(func(ctx context.Context) bool { return ctx.Value(staticMatchKey{}) == true }),
+	)
+	require.NoError(t, err)
+	ctx := newAutoInvocationContext()
+	result, err := discovery.DiscoverSubAgents(ctx, "billing", nil)
+	require.NoError(t, err)
+	require.Len(t, result.Agents, 1)
+	root, _ := frameworkagent.InvocationFromContext(ctx)
+	child := root.Clone()
+	_, err = result.Agents[0].Run(context.WithValue(ctx, staticMatchKey{}, true), child)
+	require.ErrorContains(t, err, "statically matched")
+	child.Message = frameworkmodel.NewUserMessage(strings.Repeat("a", maxInvokeTaskRunes+1))
+	_, err = result.Agents[0].Run(ctx, child)
+	require.ErrorContains(t, err, "task exceeds")
+	require.Len(t, catalog.contexts, 1)
+	require.Empty(t, invoker.Requests())
+}
+
 func TestAutoDiscoveryStaleSearchCannotOverwriteNewerSearch(t *testing.T) {
-	pool := &candidatePool{candidates: make(map[string]AgentCandidate)}
+	pool := &candidatePool{}
 	oldGeneration := pool.begin()
 	newGeneration := pool.begin()
-	require.False(t, pool.commit(oldGeneration, []AgentCandidate{{ID: "old"}}))
-	require.True(t, pool.commit(newGeneration, []AgentCandidate{{ID: "new"}}))
+	require.False(t, pool.commit(oldGeneration, []AgentCandidate{{ID: "old"}}, catalogCredential{}))
+	require.True(t, pool.commit(newGeneration, []AgentCandidate{{ID: "new"}}, catalogCredential{}))
 	_, _, ok := pool.lookup("old")
 	require.False(t, ok)
 	_, _, ok = pool.lookup("new")
@@ -554,20 +618,19 @@ func TestAutoDiscoveryRejectsCandidateInvalidatedDuringRevalidation(t *testing.T
 
 func TestAutoDiscoveryFallsBackOnlyForUnavailableCatalog(t *testing.T) {
 	tests := []struct {
-		name       string
-		err        error
-		reason     string
-		candidates int
+		name   string
+		err    error
+		reason string
 	}{
 		{
 			name:   "network error",
 			err:    model.NewSDKError(model.ErrCodeNetworkError, nil, "unavailable"),
-			reason: DiscoveryReasonStaticFallback, candidates: 1,
+			reason: DiscoveryReasonStaticFallback,
 		},
 		{
 			name:   "unsupported catalog",
 			err:    errAgentDiscoveryUnsupported,
-			reason: DiscoveryReasonStaticFallback, candidates: 1,
+			reason: DiscoveryReasonStaticFallback,
 		},
 		{
 			name:   "unauthorized",
@@ -584,13 +647,23 @@ func TestAutoDiscoveryFallsBackOnlyForUnavailableCatalog(t *testing.T) {
 			err:    model.NewSDKError(model.ErrCodeRequestLimit, nil, "limited"),
 			reason: DiscoveryReasonRateLimited,
 		},
+		{
+			name:   "invalid argument",
+			err:    model.NewSDKError(model.ErrCodeAPIInvalidArgument, nil, "invalid"),
+			reason: DiscoveryReasonInvalidRequest,
+		},
+		{
+			name:   "closed SDK",
+			err:    model.NewSDKError(model.ErrCodeInvalidStateError, nil, "closed"),
+			reason: DiscoveryReasonClosed,
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			catalog := &fakeAgentCatalog{err: test.err}
 			runtime := newAutoDiscoveryRuntime(t, catalog, nil)
 			discovery, err := runtime.NewAutoDiscovery(
-				WithAutoDiscoveryInvoker(&fakeAgentInvoker{}),
+				WithAutoDiscoveryInvoker(&fakeAgentInvoker{result: &AgentInvocationResult{Status: InvocationStatusCompleted}}),
 				WithStaticFallback(func(context.Context, string) (StaticAgent, bool) {
 					return StaticAgent{Namespace: "Production", Service: "static-agent"}, true
 				}),
@@ -601,7 +674,8 @@ func TestAutoDiscoveryFallsBackOnlyForUnavailableCatalog(t *testing.T) {
 			require.NoError(t, err)
 			output := result.(discoverAgentsOutput)
 			require.Equal(t, test.reason, output.Reason)
-			require.Len(t, output.Candidates, test.candidates)
+			require.Empty(t, output.Candidates)
+			require.Equal(t, test.reason == DiscoveryReasonStaticFallback, output.Fallback != nil)
 		})
 	}
 }
@@ -620,7 +694,9 @@ func TestAutoDiscoveryBoundsCatalogCall(t *testing.T) {
 			runtime := newAutoDiscoveryRuntime(t, contextBlockingCatalog{}, func(config *adapterconfig.Config) {
 				config.PolarisRequestTimeout = 20 * time.Millisecond
 			})
-			options := []AutoDiscoveryOption{WithAutoDiscoveryInvoker(&fakeAgentInvoker{})}
+			options := []AutoDiscoveryOption{
+				WithAutoDiscoveryInvoker(&fakeAgentInvoker{result: &AgentInvocationResult{Status: InvocationStatusCompleted}}),
+			}
 			if test.fallback {
 				options = append(options, WithStaticFallback(func(
 					context.Context, string,
@@ -680,7 +756,7 @@ func TestAutoDiscoveryUsesCatalogContextProvider(t *testing.T) {
 	discovery, err := runtime.NewAutoDiscovery(
 		WithAutoDiscoveryInvoker(&fakeAgentInvoker{}),
 		WithCatalogContext(func(ctx context.Context) (context.Context, error) {
-			return metadata.AppendToOutgoingContext(ctx, "x-polaris-token", "call-token"), nil
+			return WithCatalogToken(ctx, "call-token"), nil
 		}),
 	)
 	require.NoError(t, err)
@@ -688,9 +764,9 @@ func TestAutoDiscoveryUsesCatalogContextProvider(t *testing.T) {
 		discoverAgentsInput{Query: "billing"})
 	require.NoError(t, err)
 	require.Len(t, catalog.contexts, 1)
-	outgoing, ok := metadata.FromOutgoingContext(catalog.contexts[0])
+	token, ok := catalogToken(catalog.contexts[0])
 	require.True(t, ok)
-	require.Equal(t, []string{"call-token"}, outgoing.Get("x-polaris-token"))
+	require.Equal(t, "call-token", token)
 }
 
 func TestAutoDiscoveryPropagatesCatalogContextToInvocation(t *testing.T) {
@@ -700,7 +776,7 @@ func TestAutoDiscoveryPropagatesCatalogContextToInvocation(t *testing.T) {
 	discovery, err := runtime.NewAutoDiscovery(
 		WithAutoDiscoveryInvoker(invoker),
 		WithCatalogContext(func(ctx context.Context) (context.Context, error) {
-			return metadata.AppendToOutgoingContext(ctx, "x-polaris-token", "call-token"), nil
+			return WithCatalogToken(ctx, "call-token"), nil
 		}),
 	)
 	require.NoError(t, err)
@@ -714,9 +790,90 @@ func TestAutoDiscoveryPropagatesCatalogContextToInvocation(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, InvocationStatusCompleted, result.(invokeAgentOutput).Status)
 	require.Len(t, invoker.Contexts(), 1)
-	outgoing, ok := metadata.FromOutgoingContext(invoker.Contexts()[0])
+	token, ok := catalogToken(invoker.Contexts()[0])
 	require.True(t, ok)
-	require.Equal(t, []string{"call-token"}, outgoing.Get("x-polaris-token"))
+	require.Equal(t, "call-token", token)
+}
+
+func TestAutoDiscoveryRejectsAmbiguousCatalogCredentials(t *testing.T) {
+	catalog := &fakeAgentCatalog{response: catalogResponse(catalogService("billing-refunds"))}
+	rt := newAutoDiscoveryRuntime(t, catalog, nil)
+	discovery, err := rt.NewAutoDiscovery()
+	require.NoError(t, err)
+	for _, outgoing := range []metadata.MD{
+		{catalogTokenHeader: {"single"}},
+		{catalogTokenHeader: {"first"}, "X-Polaris-Token": {"second"}},
+	} {
+		ctx := WithCatalogToken(metadata.NewOutgoingContext(newAutoInvocationContext(), outgoing), "explicit")
+		result, err := discovery.discover(ctx, discoverAgentsInput{Query: "billing"})
+		require.NoError(t, err)
+		require.Equal(t, DiscoveryReasonInvalidRequest, result.Reason)
+		require.Empty(t, result.Candidates)
+	}
+	require.Empty(t, catalog.contexts)
+}
+
+func TestAutoDiscoveryRejectsCandidateAfterCredentialChanges(t *testing.T) {
+	catalog := &fakeAgentCatalog{response: catalogResponse(catalogService("billing-refunds"))}
+	invoker := &fakeAgentInvoker{}
+	discovery, err := newAutoDiscoveryRuntime(t, catalog, nil).NewAutoDiscovery(WithAutoDiscoveryInvoker(invoker))
+	require.NoError(t, err)
+	ctx := newAutoInvocationContext()
+	search, err := discovery.discover(WithCatalogToken(ctx, "first"), discoverAgentsInput{Query: "billing"})
+	require.NoError(t, err)
+	require.Len(t, search.Candidates, 1)
+	result, err := discovery.invoke(WithCatalogToken(ctx, "second"), invokeAgentInput{
+		CandidateID: search.Candidates[0].CandidateID, Task: "test task",
+	})
+	require.NoError(t, err)
+	require.Equal(t, InvocationStatusCandidateUnauthorized, result.Status)
+	require.Len(t, catalog.contexts, 1)
+	require.Empty(t, invoker.Requests())
+}
+
+func TestAutoDiscoveryPreservesCallerCancellationWithDetachedCatalogContext(t *testing.T) {
+	catalog := &fakeAgentCatalog{response: catalogResponse(catalogService("billing-refunds"))}
+	rt := newAutoDiscoveryRuntime(t, catalog, nil)
+	ctx, cancel := context.WithCancel(newAutoInvocationContext())
+	defer cancel()
+	discovery, err := rt.NewAutoDiscovery(WithCatalogContext(func(context.Context) (context.Context, error) {
+		cancel()
+		return WithCatalogToken(context.Background(), "caller-token"), nil
+	}))
+	require.NoError(t, err)
+	out, err := discovery.discover(ctx, discoverAgentsInput{Query: "billing"})
+	require.ErrorIs(t, err, context.Canceled)
+	require.Empty(t, out.Candidates)
+	require.Empty(t, catalog.contexts)
+}
+
+func TestAutoDiscoveryUsesEarlierCatalogDeadline(t *testing.T) {
+	catalog := &fakeAgentCatalog{response: catalogResponse(catalogService("billing-refunds"))}
+	rt := newAutoDiscoveryRuntime(t, catalog, nil)
+	parentDeadline := time.Now().Add(time.Second)
+	ctx, cancel := context.WithDeadline(newAutoInvocationContext(), parentDeadline)
+	defer cancel()
+	for _, providerDeadline := range []time.Time{parentDeadline.Add(time.Second), parentDeadline.Add(-500 * time.Millisecond)} {
+		provided, stop := context.WithDeadline(context.Background(), providerDeadline)
+		discovery, err := rt.NewAutoDiscovery(WithCatalogContext(func(context.Context) (context.Context, error) {
+			return WithCatalogToken(provided, "caller-token"), nil
+		}))
+		require.NoError(t, err)
+		call, cleanup, err := discovery.boundedCatalogContext(ctx)
+		require.NoError(t, err)
+		deadline, ok := call.Deadline()
+		require.True(t, ok)
+		expected := parentDeadline
+		if providerDeadline.Before(expected) {
+			expected = providerDeadline
+		}
+		require.Equal(t, expected, deadline)
+		invocation, ok := frameworkagent.InvocationFromContext(call)
+		require.True(t, ok)
+		require.NotNil(t, invocation)
+		cleanup()
+		stop()
+	}
 }
 
 func TestAutoDiscoveryUsesConfiguredTokenWhenCallContextHasNone(t *testing.T) {
@@ -729,9 +886,9 @@ func TestAutoDiscoveryUsesConfiguredTokenWhenCallContextHasNone(t *testing.T) {
 	_, err = callAutoDiscoveryTool(t, discovery.Tools(), DiscoverAgentsToolName,
 		discoverAgentsInput{Query: "billing"})
 	require.NoError(t, err)
-	outgoing, ok := metadata.FromOutgoingContext(catalog.contexts[0])
+	token, ok := CatalogTokenFromContext(catalog.contexts[0])
 	require.True(t, ok)
-	require.Equal(t, []string{"configured-token"}, outgoing.Get("x-polaris-token"))
+	require.Equal(t, "configured-token", token)
 }
 
 func TestAutoDiscoveryPropagatesAndTightensHopBudget(t *testing.T) {
@@ -797,6 +954,11 @@ func TestAutoDiscoveryRequiresInvocationContext(t *testing.T) {
 	callable := discovery.Tools()[0].(tool.CallableTool)
 	_, err = callable.Call(context.Background(), []byte(`{"query":"billing"}`))
 	require.ErrorContains(t, err, "invocation context")
+	_, err = discovery.DiscoverSubAgents(nil, "billing", nil)
+	require.ErrorContains(t, err, "requires a context")
+	_, err = callable.Call(nil, []byte(`{"query":"billing"}`))
+	require.ErrorContains(t, err, "requires a context")
+	require.Empty(t, catalog.contexts)
 }
 
 func TestAutoDiscoveryInvocationFailureIsBounded(t *testing.T) {

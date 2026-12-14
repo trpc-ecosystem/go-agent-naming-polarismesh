@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 	a2aclient "trpc.group/trpc-go/trpc-a2a-go/v2/client"
 	frameworkagent "trpc.group/trpc-go/trpc-agent-go/agent"
+	"trpc.group/trpc-go/trpc-agent-go/agent/llmagent"
 	frameworkmodel "trpc.group/trpc-go/trpc-agent-go/model"
 	"trpc.group/trpc-go/trpc-agent-go/runner"
 	"trpc.group/trpc-go/trpc-agent-go/tool"
@@ -176,37 +177,75 @@ func TestA2AAutoDiscoverySearchInvalidationAndInvocation(t *testing.T) {
 	require.Equal(t, adapteragent.InvocationStatusHopLimitExceeded,
 		limited.(*integrationInvokeOutput).Status)
 
-	subAgentInvocation := frameworkagent.NewInvocation()
-	subAgentCtx := frameworkagent.NewInvocationContext(ctx, subAgentInvocation)
-	subAgents, err := discovery.DiscoverSubAgents(subAgentCtx, order.service, nil)
+	// The service can appear in SERVICES before its instance is visible.
+	// Wait on the instance snapshot before issuing the one handoff.
+	consumer := api.NewConsumerAPIByContext(sdk)
+	require.NoError(t, harness.Eventually(ctx, cfg.RequestTimeout, 250*time.Millisecond, func() error {
+		response, err := consumer.GetInstances(&api.GetInstancesRequest{
+			GetInstancesRequest: model.GetInstancesRequest{Namespace: cfg.Namespace, Service: order.service},
+		})
+		if err != nil {
+			return err
+		}
+		if response == nil {
+			return fmt.Errorf("waiting for the instance snapshot of %s", order.service)
+		}
+		for _, instance := range response.GetInstances() {
+			if instance != nil && instance.IsHealthy() && !instance.IsIsolated() {
+				return nil
+			}
+		}
+		return fmt.Errorf("waiting for a healthy instance of %s", order.service)
+	}))
+
+	agentRunner := runner.NewRunnerWithAgentFactory("auto-discovery", "coordinator",
+		func(context.Context, frameworkagent.RunOptions) (frameworkagent.Agent, error) {
+			callbacks := frameworkagent.NewCallbacks().RegisterBeforeAgent(discovery.SubAgentCallback(order.service, nil))
+			return llmagent.New("coordinator",
+				llmagent.WithAgentCallbacks(callbacks),
+				llmagent.WithModel(&autoDiscoveryHandoffModel{target: order.service}),
+			), nil
+		},
+	)
+	t.Cleanup(func() { _ = agentRunner.Close() })
+	events, err := agentRunner.Run(ctx, "test-user", "auto-discovery", frameworkmodel.NewUserMessage("hello"))
 	require.NoError(t, err)
-	require.Empty(t, subAgents.Reason)
-	var selected frameworkagent.Agent
-	for _, candidate := range subAgents.Agents {
-		if candidate.Info().Name == order.service {
-			selected = candidate
-			break
-		}
-	}
-	require.NotNil(t, selected)
-	err = harness.Eventually(ctx, cfg.RequestTimeout, 250*time.Millisecond, func() error {
-		child := subAgentInvocation.Clone(frameworkagent.WithInvocationMessage(
-			frameworkmodel.NewUserMessage("hello")))
-		events, runErr := selected.Run(ctx, child)
-		if runErr != nil {
-			return runErr
-		}
-		text, count, collectErr := harness.Collect(ctx, events)
-		if collectErr != nil {
-			return collectErr
-		}
-		if text != "echo|v1.0.0|hello" || count != 1 {
-			return fmt.Errorf("unexpected lazy Agent response text=%q events=%d", text, count)
-		}
-		return nil
-	})
+	text, _, err := harness.Collect(ctx, events)
 	require.NoError(t, err)
+	require.Contains(t, text, "echo|v1.0.0|hello")
 	harness.KeepIfRequested(t)
+}
+
+type autoDiscoveryHandoffModel struct {
+	target string
+}
+
+func (*autoDiscoveryHandoffModel) Info() frameworkmodel.Info {
+	return frameworkmodel.Info{Name: "auto-discovery-handoff"}
+}
+
+func (m *autoDiscoveryHandoffModel) GenerateContent(
+	_ context.Context, req *frameworkmodel.Request,
+) (<-chan *frameworkmodel.Response, error) {
+	if req.Tools["transfer_to_agent"] == nil {
+		return nil, fmt.Errorf("transfer_to_agent is unavailable for %s", m.target)
+	}
+	args, err := json.Marshal(map[string]string{"agent_name": m.target, "message": "hello"})
+	if err != nil {
+		return nil, err
+	}
+	message := frameworkmodel.NewAssistantMessage("")
+	message.ToolCalls = []frameworkmodel.ToolCall{{
+		Type: "function", ID: "handoff",
+		Function: frameworkmodel.FunctionDefinitionParam{Name: "transfer_to_agent", Arguments: args},
+	}}
+	responses := make(chan *frameworkmodel.Response, 1)
+	responses <- &frameworkmodel.Response{
+		ID: "handoff", Done: true, Object: frameworkmodel.ObjectTypeChatCompletion,
+		Choices: []frameworkmodel.Choice{{Message: message}},
+	}
+	close(responses)
+	return responses, nil
 }
 
 func startAutoDiscoveryProvider(

@@ -9,7 +9,11 @@
 
 package metrics
 
-import "trpc.group/trpc-go/trpc-go/metrics"
+import (
+	"time"
+
+	"trpc.group/trpc-go/trpc-go/metrics"
+)
 
 const agentPolarisMetricsKey = "trpc_agent_polaris"
 
@@ -40,19 +44,24 @@ func ReportAutoDiscoverySearch(namespace, outcome string) {
 	reportAutoDiscoveryMetric("search", namespace, outcome)
 }
 
+// ReportAutoDiscoveryStaticMatch counts a run whose static target took priority.
+func ReportAutoDiscoveryStaticMatch(namespace string) {
+	reportAutoDiscoveryMetric("static_match", namespace, "matched")
+}
+
 // ReportAutoDiscoveryInvocation counts one selected Agent invocation outcome.
 func ReportAutoDiscoveryInvocation(namespace, outcome string) {
 	reportAutoDiscoveryMetric("invocation", namespace, outcome)
 }
 
-// ReportAutoDiscoveryHit counts one successful invocation of a searched candidate.
+// ReportAutoDiscoveryHit counts the first successful invocation for a search.
 func ReportAutoDiscoveryHit(namespace string) {
 	reportAutoDiscoveryMetric("hit", namespace, "success")
 }
 
-// ReportAutoDiscoveryFallback counts one fallback to a statically configured Agent.
-func ReportAutoDiscoveryFallback(namespace string) {
-	reportAutoDiscoveryMetric("fallback", namespace, "static")
+// ReportAutoDiscoveryFallback counts one attempted fallback and its reason.
+func ReportAutoDiscoveryFallback(namespace, reason string) {
+	reportAutoDiscoveryMetric("fallback", namespace, reason)
 }
 
 // ReportAutoDiscoveryHopLimit counts one rejected call at the hop limit.
@@ -67,6 +76,19 @@ func reportAutoDiscoveryMetric(name, namespace, outcome string) {
 	}
 	indices := []*metrics.Metrics{
 		metrics.NewMetrics("trpc.AgentPolarisAutoDiscovery."+name, 1, metrics.PolicySUM),
+	}
+	_ = metrics.ReportMultiDimensionMetricsX(agentPolarisMetricsKey, dimensions, indices)
+}
+
+// ReportAutoDiscoveryDuration records milliseconds spent in one discovery stage.
+func ReportAutoDiscoveryDuration(namespace, stage string, elapsed time.Duration) {
+	dimensions := []*metrics.Dimension{
+		{Name: "namespace", Value: namespace},
+		{Name: "stage", Value: stage},
+	}
+	indices := []*metrics.Metrics{
+		metrics.NewMetrics("trpc.AgentPolarisAutoDiscovery.duration_ms",
+			float64(elapsed)/float64(time.Millisecond), metrics.PolicyHistogram),
 	}
 	_ = metrics.ReportMultiDimensionMetricsX(agentPolarisMetricsKey, dimensions, indices)
 }

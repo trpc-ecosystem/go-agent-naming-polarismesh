@@ -14,18 +14,28 @@ AgentCard 用于 A2A 调用。
 
 真实 Polaris 目录集成放在 `polaris_agent_discovery` 构建标签后，因此当前
 分支仍可使用已发布的 `polaris-go v1.8.0` API 构建。运行时需要使用暴露
-`NewAgentDiscoveryAPIByContext` 的 `polaris-go` 版本。
+`NewAgentDiscoveryAPIByContext` 和 `model.WithAgentDiscoveryToken` 的
+`polaris-go` 版本。
+
+先在两个终端分别启动 Provider。将 `POLARIS_SERVER` 设为 Polaris 主机，
+Provider 的注册地址需能被协调者访问。
+
+```bash
+go run ./examples/a2a/provider --server "$POLARIS_SERVER" --port 18191 \
+  --namespace go-agent-naming-examples --service billing-refund
+go run ./examples/a2a/provider --server "$POLARIS_SERVER" --port 18192 \
+  --namespace go-agent-naming-examples --service order-status
+```
+
+搜索时使用已注册的服务名，也可以用 `refund` 等服务名关键词。
 
 ```bash
 go run -tags=polaris_agent_discovery ./examples/a2a-auto-discovery/coordinator \
   --server "$POLARIS_SERVER" \
   --namespace go-agent-naming-examples \
   --service trpc.polaris.examples.coordinator \
-  --query "查找一个可以处理退款的 Agent"
+  --query "用 billing-refund 说明怎样申请退款"
 ```
-
-先启动一个或多个已注册的 A2A Provider，例如
-`examples/a2a/provider`。协调者不注册 Polaris 服务，不需要清理脚本。
 
 ## 配置
 
@@ -44,30 +54,42 @@ autoDiscovery:
 ## 静态优先与回退
 
 应用已经选中静态目标时，用 `WithStaticTargetMatcher` 配合 `ToolFilter`
-隐藏两个工具；同一运行中的工具直接调用和 `DiscoverSubAgents` 也会被拒绝。
-目录不可用时，用 `WithStaticFallback` 返回配置的目标。权限拒绝、目录响应
-异常、限流和调用方取消都不会触发回退。
+隐藏两个工具，同一运行中的直接工具调用和懒加载 SubAgent 也受此匹配限制。
+目录不可用时，`WithStaticFallback` 可以为原始用户任务选择已授权的静态
+目标。每次根运行最多发送一次回退请求，计入一跳，并在 `fallback` 中返回目标
+的执行结果。权限拒绝、目录响应异常、限流或调用方取消时直接结束搜索。
 
 默认调用器使用 `PolarisRequestTimeout` 限制目录查询、静态回退、实例解析与
-A2A 调用的总耗时，并将单次 A2A 响应体限制为 4 MiB。自定义客户端选项不能
-覆盖已校验的协议绑定和租户。默认调用器配合 `WithCatalogContext` 时必须提供
-`naming.ContextInstanceLister`，否则按调用方隔离的凭证会失败关闭，不会
-静默改用 SDKContext token 查询实例。
+A2A 调用的耗时，并将单次 A2A 响应体限制为 4 MiB。适配器应用已校验的协议
+绑定、租户和链路头，并拒绝 HTTP 重定向。
+
+通过 `agent.WithCatalogToken(ctx, token)` 在运行 Context 上设置调用方凭证，
+也可在 `WithCatalogContext` 回调中设置。该入口的 outgoing gRPC metadata
+应省略 `x-polaris-token`。使用调用方凭证时，默认调用器要求提供
+`naming.ContextInstanceLister`，由它调用 `agent.CatalogTokenFromContext(ctx)`
+读取本次实例查询的有效凭证。
 
 ## 动态 SubAgent
 
-需要 handoff 语义时，为请求创建专属协调者，并从同一候选池安装懒加载
-SubAgent：
+需要 handoff 时，每次运行创建一个协调者。before-agent 回调在
+`transfer_to_agent` 使用的真实调用中搜索并安装懒加载 SubAgent。
 
 ```go
-result, err := discovery.DiscoverSubAgents(invocationContext, task, nil)
-if err != nil {
-	return err
-}
-coordinator.SetSubAgents(result.Agents)
+agentRunner := runner.NewRunnerWithAgentFactory("example", "coordinator",
+	func(_ context.Context, _ frameworkagent.RunOptions) (frameworkagent.Agent, error) {
+		callbacks := frameworkagent.NewCallbacks().RegisterBeforeAgent(
+			discovery.SubAgentCallback("refund", nil),
+		)
+		return llmagent.New("coordinator",
+			llmagent.WithModel(modelInstance),
+			llmagent.WithAgentCallbacks(callbacks),
+		), nil
+	},
+)
 ```
 
-不要把按调用方过滤的候选安装到并发请求共享的协调者上。
+使用两个固定工具时，为协调者注册 `discovery.BeforeAgent` 回调，使并行工具
+批次共享本次运行的候选池。
 
 ## 调用链
 
@@ -83,4 +105,5 @@ server, err := polarisa2a.NewA2AServer(runtime, agentRunner,
 ```
 
 校验器必须先认证上游，再信任其调用链头。下游 Agent 只能保持或收紧传入的
-跳数上限。
+跳数上限。运行 Context 带有可信调用链时，通过 `Runtime.NewRemoteAgent`
+发起的按名调用也消耗一跳并传递链路头。

@@ -262,16 +262,18 @@ coordinator := llmagent.New(
 	llmagent.WithModel(modelInstance),
 	llmagent.WithTools(discovery.Tools()),
 	llmagent.WithToolFilter(discovery.ToolFilter()),
+	llmagent.WithAgentCallbacks(frameworkagent.NewCallbacks().RegisterBeforeAgent(discovery.BeforeAgent)),
 )
 ```
 
 Candidate IDs are opaque and scoped to one root run. A newer search invalidates
 the previous IDs, including an in-flight invocation that has not started its
 remote call. Invocation revalidates the selected catalog entry, queries only
-that service, rejects an AgentCard with another name, excludes
+that service, verifies the instance's original namespace and service, rejects an AgentCard with another name, excludes
 push-empty-protected instances, and sends one blocking A2A 1.0 request.
-`DiscoverSubAgents` returns lazy SubAgents from the same candidate pool for a
-request-scoped coordinator.
+`BeforeAgent` initializes the candidate pool before Runner creates tool views.
+For handoff, use `DiscoverSubAgents` inside that callback on a request-scoped
+coordinator. The example below links to the full handoff setup.
 
 `WithStaticTargetMatcher` hides both tools and also rejects direct tool or
 `DiscoverSubAgents` calls for the same statically matched run. The default
@@ -288,11 +290,12 @@ validated AgentCard used for the call.
 The real Polaris catalog adapter is behind the `polaris_agent_discovery` build
 tag so this branch still builds with `polaris-go v1.8.0`. Build the tag with a
 `polaris-go` version that exposes `NewAgentDiscoveryAPIByContext`. Catalog
-queries accept per-call credentials through `WithCatalogContext`. The current
+queries accept per-call credentials through `WithCatalogToken` on the run
+context or in a `WithCatalogContext` provider. The current
 `ConsumerAPI.GetInstances` API has no context, so per-caller instance
 credentials require a `naming.ContextInstanceLister`; the default lister uses
-the SDKContext token. The default invoker fails closed when
-`WithCatalogContext` is configured without a context-aware lister. A server
+the SDKContext token. A context-aware lister reads the effective token with
+`CatalogTokenFromContext`. A server
 that ignores `SERVICE_TYPE_AI_AGENT` is reported as unsupported instead of
 returning ordinary microservices as Agent candidates.
 

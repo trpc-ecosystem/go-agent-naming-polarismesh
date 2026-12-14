@@ -17,19 +17,27 @@ the validated AgentCard used for the A2A call.
 The real Polaris catalog integration is behind the
 `polaris_agent_discovery` build tag so this branch remains buildable with the
 released `polaris-go v1.8.0` API. Use a `polaris-go` version that exposes
-`NewAgentDiscoveryAPIByContext`.
+`NewAgentDiscoveryAPIByContext` and `model.WithAgentDiscoveryToken`.
+
+Run the two providers in separate terminals. Set `POLARIS_SERVER` to the
+Polaris host and use a provider address reachable by the coordinator.
+
+```bash
+go run ./examples/a2a/provider --server "$POLARIS_SERVER" --port 18191 \
+  --namespace go-agent-naming-examples --service billing-refund
+go run ./examples/a2a/provider --server "$POLARIS_SERVER" --port 18192 \
+  --namespace go-agent-naming-examples --service order-status
+```
+
+Search with one of the registered service names or a keyword such as `refund`.
 
 ```bash
 go run -tags=polaris_agent_discovery ./examples/a2a-auto-discovery/coordinator \
   --server "$POLARIS_SERVER" \
   --namespace go-agent-naming-examples \
   --service trpc.polaris.examples.coordinator \
-  --query "Find an Agent that can process a refund"
+  --query "Use billing-refund to explain how to request a refund"
 ```
-
-Start one or more registered A2A providers first, for example
-`examples/a2a/provider`. The coordinator does not register a Polaris service
-and needs no cleanup script.
 
 ## Configuration
 
@@ -49,34 +57,45 @@ Agent namespace, and the first Go version rejects any other namespace.
 
 Use `WithStaticTargetMatcher` with `ToolFilter` to hide both tools when the
 application already selected a static target. The matcher also rejects direct
-tool and `DiscoverSubAgents` calls for that run. Use `WithStaticFallback` to
-return a configured Agent when the catalog is unavailable. Permission denial,
-invalid catalog responses, rate limits, and caller cancellation do not fall
-back.
+tool and discovered SubAgent calls for that run. If the catalog is unavailable,
+`WithStaticFallback` can select an authorized static target for the root user
+task. Discovery attempts the call at most once per run, charges one hop, and
+returns the target's result in `fallback` without a new candidate ID. Permission
+denial, invalid catalog responses, rate limits, and caller cancellation end the
+search without a fallback.
 
 The default invoker uses `PolarisRequestTimeout` for catalog queries, static
 fallback, and the complete instance resolution and A2A call, and limits one
-A2A response body to 4 MiB. Custom client options cannot override the
-validated protocol binding or tenant.
-`WithCatalogContext` requires a `naming.ContextInstanceLister` with the
-default invoker; otherwise per-call credentials fail closed instead of
-silently using the SDKContext token for instance discovery.
+A2A response body to 4 MiB. The adapter applies the validated protocol binding,
+tenant, and chain headers and rejects HTTP redirects.
+
+Set a caller-specific token with `agent.WithCatalogToken(ctx, token)` on the run
+context or in `WithCatalogContext`. Keep `x-polaris-token` out of outgoing gRPC
+metadata at this entry point. For caller-specific credentials the default
+invoker requires a `naming.ContextInstanceLister` that reads the effective
+credential through `agent.CatalogTokenFromContext(ctx)`.
 
 ## Dynamic SubAgents
 
-For handoff semantics, create a request-scoped coordinator and install lazy
-SubAgents from the same candidate pool:
+For handoff, create a coordinator per run. Its before-agent callback searches
+and installs lazy SubAgents on the invocation used by `transfer_to_agent`.
 
 ```go
-result, err := discovery.DiscoverSubAgents(invocationContext, task, nil)
-if err != nil {
-	return err
-}
-coordinator.SetSubAgents(result.Agents)
+agentRunner := runner.NewRunnerWithAgentFactory("example", "coordinator",
+	func(_ context.Context, _ frameworkagent.RunOptions) (frameworkagent.Agent, error) {
+		callbacks := frameworkagent.NewCallbacks().RegisterBeforeAgent(
+			discovery.SubAgentCallback("refund", nil),
+		)
+		return llmagent.New("coordinator",
+			llmagent.WithModel(modelInstance),
+			llmagent.WithAgentCallbacks(callbacks),
+		), nil
+	},
+)
 ```
 
-Do not install caller-scoped candidates on a coordinator shared by concurrent
-requests.
+For the two-tool workflow, register `discovery.BeforeAgent` as the coordinator's
+before-agent callback so parallel tool batches share the same run's candidates.
 
 ## Delegation chain
 
@@ -93,3 +112,5 @@ server, err := polarisa2a.NewA2AServer(runtime, agentRunner,
 
 The verifier must authenticate the upstream before its chain headers are
 trusted. A downstream Agent can only keep or reduce the incoming hop limit.
+On such a run, known-service calls through `Runtime.NewRemoteAgent` also
+consume a hop and propagate the chain.

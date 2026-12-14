@@ -28,6 +28,11 @@ type polarisAgentCatalog struct {
 
 var _ AgentCatalog = (*polarisAgentCatalog)(nil)
 
+var (
+	withCatalogToken = model.WithAgentDiscoveryToken
+	catalogToken     = model.AgentDiscoveryTokenFromContext
+)
+
 func newPolarisAgentCatalog(sdkContext api.SDKContext) AgentCatalog {
 	return &polarisAgentCatalog{discovery: polaris.NewAgentDiscoveryAPIByContext(sdkContext)}
 }
@@ -46,6 +51,9 @@ func (c *polarisAgentCatalog) DiscoverAgentServices(
 	}
 	if strings.TrimSpace(namespace) == "" {
 		return nil, errors.New("agent catalog namespace must not be empty")
+	}
+	if token, present := CatalogTokenFromContext(ctx); present {
+		ctx = model.WithAgentDiscoveryToken(ctx, token)
 	}
 	response, err := c.discovery.DiscoverAgentServices(
 		ctx, &model.DiscoverAgentServicesRequest{Namespace: namespace})

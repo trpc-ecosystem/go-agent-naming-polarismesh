@@ -12,24 +12,30 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/polarismesh/polaris-go/api"
 	"github.com/polarismesh/polaris-go/pkg/model"
+	modelpb "github.com/polarismesh/polaris-go/pkg/model/pb"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 	a2aclient "trpc.group/trpc-go/trpc-a2a-go/v2/client"
 	"trpc.group/trpc-go/trpc-a2a-go/v2/protocol"
 	adapterconfig "trpc.group/trpc-go/trpc-agent-naming-polarismesh/config"
 	"trpc.group/trpc-go/trpc-agent-naming-polarismesh/internal/agentchain"
 	"trpc.group/trpc-go/trpc-agent-naming-polarismesh/internal/testutil"
 	agentcardtest "trpc.group/trpc-go/trpc-agent-naming-polarismesh/internal/testutil/agentcard"
+	adapternaming "trpc.group/trpc-go/trpc-agent-naming-polarismesh/naming"
 )
 
 type recordingInstanceLister struct {
@@ -37,6 +43,42 @@ type recordingInstanceLister struct {
 	requests []*api.GetInstancesRequest
 	response *model.InstancesResponse
 	err      error
+}
+
+type contextualInstanceLister struct {
+	*recordingInstanceLister
+	tokens []string
+}
+
+func (l *contextualInstanceLister) GetInstancesWithContext(
+	ctx context.Context, request *api.GetInstancesRequest,
+) (*model.InstancesResponse, error) {
+	token, _ := CatalogTokenFromContext(ctx)
+	l.tokens = append(l.tokens, token)
+	return l.GetInstances(request)
+}
+
+type a2aTestTransport func(*http.Request) (*http.Response, error)
+
+func (f a2aTestTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func a2aTestResponse(code int, body string) *http.Response {
+	return &http.Response{
+		StatusCode:    code,
+		Header:        http.Header{"Content-Type": {"application/json"}},
+		Body:          io.NopCloser(strings.NewReader(body)),
+		ContentLength: -1,
+	}
+}
+
+const a2aTestReply = `{"jsonrpc":"2.0","id":"test","result":{"message":{"messageId":"test","role":"ROLE_AGENT","parts":[{"text":"remote reply"}]}}}`
+
+func newA2ATestLister(t *testing.T) *recordingInstanceLister {
+	t.Helper()
+	return &recordingInstanceLister{
+		response: testutil.InstancesResponse(testutil.InstanceWithMetadata(
+			"instance", "127.0.0.1", 18080, true, false, agentcardtest.CardMetadata(t, "127.0.0.1", 18080))),
+	}
 }
 
 func (l *recordingInstanceLister) GetInstances(
@@ -169,8 +211,10 @@ func TestPolarisAgentInvokerQueriesOnlySelectedCandidate(t *testing.T) {
 			return []a2aclient.RequestOption{
 				a2aclient.WithRequestHeader("X-Custom", "custom"),
 				a2aclient.WithRequestHeaders(map[string]string{
-					agentchain.HeaderChainID: "spoofed",
-					agentchain.HeaderMaxHops: "5",
+					agentchain.HeaderChainID:                   "spoofed",
+					agentchain.HeaderMaxHops:                   "5",
+					strings.ToLower(agentchain.HeaderMaxHops):  "5",
+					strings.ToLower(agentchain.HeaderHopCount): "0",
 				}),
 				nil,
 			}, nil
@@ -246,9 +290,9 @@ func TestPolarisAgentInvokerBoundsRemoteCall(t *testing.T) {
 func TestPolarisAgentInvokerRequiresContextAwareListerForPerCallCredentials(t *testing.T) {
 	lister := &recordingInstanceLister{response: testutil.InstancesResponse()}
 	runtime := newInvokerRuntime(t, lister)
-	invoker := &polarisAgentInvoker{runtime: runtime, requireContextLister: true}
+	invoker := &polarisAgentInvoker{runtime: runtime}
 
-	_, err := invoker.Invoke(context.Background(), AgentInvocationRequest{
+	_, err := invoker.Invoke(WithCatalogToken(context.Background(), "caller-token"), AgentInvocationRequest{
 		Candidate: AgentCandidate{Namespace: "Production", Service: "customer-agent"},
 		Task:      "task",
 		CallerKey: "caller",
@@ -256,6 +300,36 @@ func TestPolarisAgentInvokerRequiresContextAwareListerForPerCallCredentials(t *t
 	})
 	require.ErrorContains(t, err, "context-aware instance lister")
 	require.Empty(t, lister.requests)
+}
+
+func TestAutoDiscoveryPassesSameCallerCredentialToCatalogAndInstances(t *testing.T) {
+	lister := &contextualInstanceLister{recordingInstanceLister: newA2ATestLister(t)}
+	rt := newInvokerRuntime(t, lister)
+	catalog := &fakeAgentCatalog{response: catalogResponse(catalogService("customer-agent"))}
+	discovery, err := rt.NewAutoDiscovery(
+		WithAutoDiscoveryCatalog(catalog),
+		WithA2AClientOptions(func(context.Context, AgentCandidate) ([]a2aclient.Option, error) {
+			client := &http.Client{Transport: a2aTestTransport(func(req *http.Request) (*http.Response, error) {
+				_ = req.Body.Close()
+				return a2aTestResponse(http.StatusOK, a2aTestReply), nil
+			})}
+			return []a2aclient.Option{a2aclient.WithHTTPClient(client)}, nil
+		}),
+	)
+	require.NoError(t, err)
+	ctx := WithCatalogToken(newAutoInvocationContext(), "caller-token")
+	search, err := discovery.discover(ctx, discoverAgentsInput{Query: "customer"})
+	require.NoError(t, err)
+	require.Len(t, search.Candidates, 1)
+	output, err := discovery.invoke(ctx, invokeAgentInput{CandidateID: search.Candidates[0].CandidateID, Task: "test"})
+	require.NoError(t, err)
+	require.Equal(t, InvocationStatusCompleted, output.Status)
+	require.Equal(t, []string{"caller-token"}, lister.tokens)
+	require.Len(t, catalog.contexts, 2)
+	for _, catalogCtx := range catalog.contexts {
+		token, _ := CatalogTokenFromContext(catalogCtx)
+		require.Equal(t, "caller-token", token)
+	}
 }
 
 func TestPolarisAgentInvokerRejectsOversizedResponse(t *testing.T) {
@@ -286,6 +360,194 @@ func TestPolarisAgentInvokerRejectsOversizedResponse(t *testing.T) {
 		Chain:     agentchain.Context{ID: "chain-1", HopCount: 0, MaxHops: 3},
 	})
 	require.ErrorIs(t, err, errA2AResponseTooLarge)
+}
+
+func TestAutoDiscoveryBlocksSupersededSendAfterOptions(t *testing.T) {
+	for _, phase := range []string{"client", "request"} {
+		t.Run(phase, func(t *testing.T) {
+			rt := newInvokerRuntime(t, newA2ATestLister(t))
+			entered, release := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			defer once.Do(func() { close(release) })
+			sent := make(chan struct{}, 1)
+			client := &http.Client{Transport: a2aTestTransport(func(*http.Request) (*http.Response, error) {
+				sent <- struct{}{}
+				return a2aTestResponse(http.StatusOK, a2aTestReply), nil
+			})}
+			discovery, err := rt.NewAutoDiscovery(
+				WithAutoDiscoveryCatalog(&fakeAgentCatalog{response: catalogResponse(
+					catalogService("customer-agent"), catalogService("order-agent"),
+				)}),
+				WithA2AClientOptions(func(ctx context.Context, _ AgentCandidate) ([]a2aclient.Option, error) {
+					if phase == "client" {
+						close(entered)
+						select {
+						case <-release:
+						case <-ctx.Done():
+							return nil, ctx.Err()
+						}
+					}
+					return []a2aclient.Option{a2aclient.WithHTTPClient(client)}, nil
+				}),
+				WithA2ARequestOptions(func(ctx context.Context, _ AgentCandidate) ([]a2aclient.RequestOption, error) {
+					if phase == "request" {
+						close(entered)
+						select {
+						case <-release:
+						case <-ctx.Done():
+							return nil, ctx.Err()
+						}
+					}
+					return nil, nil
+				}),
+			)
+			require.NoError(t, err)
+			ctx, cancel := context.WithTimeout(newAutoInvocationContext(), 3*time.Second)
+			defer cancel()
+			search, err := discovery.discover(ctx, discoverAgentsInput{Query: "customer"})
+			require.NoError(t, err)
+			require.Len(t, search.Candidates, 1)
+			type invocation struct {
+				output invokeAgentOutput
+				err    error
+			}
+			done := make(chan invocation, 1)
+			go func() {
+				output, err := discovery.invoke(ctx, invokeAgentInput{CandidateID: search.Candidates[0].CandidateID, Task: "test"})
+				done <- invocation{output, err}
+			}()
+			select {
+			case <-entered:
+			case <-ctx.Done():
+				t.Fatal("invocation did not reach options factory")
+			}
+			_, err = discovery.discover(ctx, discoverAgentsInput{Query: "order"})
+			require.NoError(t, err)
+			once.Do(func() { close(release) })
+			select {
+			case result := <-done:
+				require.NoError(t, result.err)
+				require.Equal(t, InvocationStatusCandidateExpired, result.output.Status)
+			case <-ctx.Done():
+				t.Fatal("superseded invocation did not return")
+			}
+			require.Empty(t, sent)
+		})
+	}
+}
+
+func TestPolarisAgentInvokerVerifiesActualInstanceOrigin(t *testing.T) {
+	for _, origin := range []model.ServiceKey{
+		{Namespace: "Shared", Service: "customer-agent"},
+		{Namespace: "Production", Service: "alias-target"},
+		{Namespace: "", Service: ""},
+	} {
+		t.Run(origin.Namespace+"/"+origin.Service, func(t *testing.T) {
+			lister := newA2ATestLister(t)
+			instance := lister.response.Instances[0].(*modelpb.InstanceInProto)
+			instance.Instance.Namespace = wrapperspb.String(origin.Namespace)
+			instance.Instance.Service = wrapperspb.String(origin.Service)
+			require.Equal(t, "Production", instance.GetNamespace())
+			require.Equal(t, "customer-agent", instance.GetService())
+			invoker := &polarisAgentInvoker{
+				runtime: newInvokerRuntime(t, lister),
+				clientOptions: func(context.Context, AgentCandidate) ([]a2aclient.Option, error) {
+					t.Error("A2A client created for an instance outside the selected service")
+					return nil, errors.New("unexpected A2A client creation")
+				},
+			}
+			result, err := invoker.Invoke(context.Background(), a2aTestInvocation())
+			require.NoError(t, err)
+			require.Equal(t, InvocationStatusCandidateUnavailable, result.Status)
+		})
+	}
+}
+
+func a2aTestInvocation() AgentInvocationRequest {
+	return AgentInvocationRequest{
+		Candidate: AgentCandidate{Namespace: "Production", Service: "customer-agent", Source: "catalog"},
+		Task:      "test task",
+		CallerKey: "test caller",
+		Chain:     ChainContext{ID: "trusted-chain", HopCount: 1, MaxHops: 3},
+	}
+}
+
+func TestPolarisAgentInvokerRejectsRedirects(t *testing.T) {
+	for _, code := range []int{http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		var sends int
+		checkRedirect := func(*http.Request, []*http.Request) error {
+			t.Error("shared client's redirect policy was called")
+			return nil
+		}
+		client := &http.Client{CheckRedirect: checkRedirect, Transport: a2aTestTransport(func(req *http.Request) (*http.Response, error) {
+			sends++
+			_ = req.Body.Close()
+			require.Equal(t, "127.0.0.1:18080", req.URL.Host)
+			response := a2aTestResponse(code, "private downstream body")
+			response.Header.Set("Location", "http://other.example/a2a")
+			return response, nil
+		})}
+		invoker := &polarisAgentInvoker{
+			runtime: newInvokerRuntime(t, newA2ATestLister(t)),
+			clientOptions: func(context.Context, AgentCandidate) ([]a2aclient.Option, error) {
+				return []a2aclient.Option{a2aclient.WithHTTPClient(client)}, nil
+			},
+		}
+		_, err := invoker.Invoke(context.Background(), a2aTestInvocation())
+		require.ErrorIs(t, err, a2aHTTPStatusError(code))
+		require.NotContains(t, err.Error(), "private downstream body")
+		require.Equal(t, 1, sends)
+		require.NotNil(t, client.CheckRedirect)
+	}
+}
+
+type incompleteA2ABody struct {
+	closed bool
+}
+
+func (*incompleteA2ABody) Read(buffer []byte) (int, error) {
+	return copy(buffer, a2aTestReply), io.ErrUnexpectedEOF
+}
+
+func (b *incompleteA2ABody) Close() error {
+	b.closed = true
+	return nil
+}
+
+func TestPolarisAgentInvokerReadsFullResponseBeforeDecoding(t *testing.T) {
+	const padding = 512
+	t.Run("exact limit", func(t *testing.T) {
+		invokeWithA2ABody(t, a2aTestResponse(http.StatusOK, a2aTestReply+strings.Repeat(" ", padding)), nil)
+	})
+	t.Run("chunked over limit", func(t *testing.T) {
+		invokeWithA2ABody(t, a2aTestResponse(http.StatusOK, a2aTestReply+strings.Repeat(" ", padding+2)), errA2AResponseTooLarge)
+	})
+	t.Run("read failure after valid JSON", func(t *testing.T) {
+		body := &incompleteA2ABody{}
+		response := a2aTestResponse(http.StatusOK, "")
+		response.Body = body
+		invokeWithA2ABody(t, response, io.ErrUnexpectedEOF)
+		require.True(t, body.closed)
+	})
+}
+
+func invokeWithA2ABody(t *testing.T, response *http.Response, expected error) {
+	t.Helper()
+	invoker := &polarisAgentInvoker{
+		runtime:          newInvokerRuntime(t, newA2ATestLister(t)),
+		maxResponseBytes: int64(len(a2aTestReply) + 512),
+		clientOptions: func(context.Context, AgentCandidate) ([]a2aclient.Option, error) {
+			return []a2aclient.Option{a2aclient.WithHTTPClient(&http.Client{Transport: a2aTestTransport(func(req *http.Request) (*http.Response, error) {
+				_ = req.Body.Close()
+				return response, nil
+			})})}, nil
+		},
+	}
+	result, err := invoker.Invoke(context.Background(), a2aTestInvocation())
+	require.ErrorIs(t, err, expected)
+	if expected == nil {
+		require.Equal(t, "remote reply", result.Text)
+	}
 }
 
 func TestPolarisAgentInvokerClassifiesCandidateResolution(t *testing.T) {
@@ -330,12 +592,13 @@ func TestPolarisAgentInvokerClassifiesCandidateResolution(t *testing.T) {
 	}
 }
 
-func newInvokerRuntime(t *testing.T, lister *recordingInstanceLister) *Runtime {
+func newInvokerRuntime(t *testing.T, lister adapternaming.InstanceLister) *Runtime {
 	t.Helper()
 	config := adapterconfig.DefaultConfig()
 	config.Namespace = "Production"
 	config.ServiceName = "coordinator"
 	config.AgentName = "coordinator"
+	config.AutoDiscovery.Enabled = true
 	runtime, err := New(WithConfig(config), WithConsumerAPI(lister))
 	require.NoError(t, err)
 	require.NoError(t, runtime.Prepare(context.Background()))

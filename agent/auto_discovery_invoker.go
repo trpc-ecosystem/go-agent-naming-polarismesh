@@ -10,17 +10,21 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
+	"github.com/polarismesh/polaris-go/api"
 	"github.com/polarismesh/polaris-go/pkg/model"
 	a2aclient "trpc.group/trpc-go/trpc-a2a-go/v2/client"
 	"trpc.group/trpc-go/trpc-a2a-go/v2/protocol"
 	"trpc.group/trpc-go/trpc-agent-naming-polarismesh/internal/agentchain"
+	adaptermetrics "trpc.group/trpc-go/trpc-agent-naming-polarismesh/internal/metrics"
 	adapternaming "trpc.group/trpc-go/trpc-agent-naming-polarismesh/naming"
 )
 
@@ -29,22 +33,30 @@ const maxA2AResponseBytes int64 = 4 * 1024 * 1024
 var errA2AResponseTooLarge = errors.New("A2A response body exceeds the adapter limit")
 
 type polarisAgentInvoker struct {
-	runtime              *Runtime
-	protocolBinding      string
-	clientOptions        A2AClientOptionsFactory
-	requestOptions       A2ARequestOptionsFactory
-	requireContextLister bool
-	maxResponseBytes     int64
+	runtime          *Runtime
+	protocolBinding  string
+	clientOptions    A2AClientOptionsFactory
+	requestOptions   A2ARequestOptionsFactory
+	maxResponseBytes int64
 }
 
 func (i *polarisAgentInvoker) Invoke(
 	ctx context.Context, request AgentInvocationRequest,
+) (*AgentInvocationResult, error) {
+	return i.invoke(ctx, request, nil)
+}
+
+func (i *polarisAgentInvoker) invoke(
+	ctx context.Context, request AgentInvocationRequest, admit func() error,
 ) (*AgentInvocationResult, error) {
 	if i == nil || i.runtime == nil {
 		return nil, errors.New("polaris agent invoker is not configured")
 	}
 	if err := request.Chain.Validate(); err != nil {
 		return nil, err
+	}
+	if ctx == nil {
+		return nil, errors.New("polaris agent invoker requires a context")
 	}
 	if timeout := i.runtime.Config().PolarisRequestTimeout; timeout > 0 {
 		var cancel context.CancelFunc
@@ -55,10 +67,11 @@ func (i *polarisAgentInvoker) Invoke(
 	if err != nil {
 		return nil, err
 	}
-	if i.requireContextLister {
-		if _, ok := lister.(adapternaming.ContextInstanceLister); !ok {
+	if _, ok := lister.(adapternaming.ContextInstanceLister); !ok {
+		owner, _ := lister.(api.ConsumerAPI)
+		if i.runtime.requiresContextLister(ctx, owner) {
 			return nil, errors.New(
-				"per-call Agent catalog credentials require a context-aware instance lister")
+				"Agent catalog credentials require a context-aware instance lister")
 		}
 	}
 	resolver := adapternaming.NewResolver(adapternaming.ResolverOptions{
@@ -69,9 +82,12 @@ func (i *polarisAgentInvoker) Invoke(
 		ProtocolBinding:           i.protocolBinding,
 		ExpectedAgentName:         request.Candidate.Service,
 		RejectPushEmptyProtection: true,
+		RequireInstanceOrigin:     true,
 	})
 	defer func() { _ = resolver.Close() }()
+	resolveStarted := time.Now()
 	resolved, err := resolver.ResolveWithBinding(ctx, request.CallerKey, i.protocolBinding)
+	adaptermetrics.ReportAutoDiscoveryDuration(request.Candidate.Namespace, "resolve_instance", time.Since(resolveStarted))
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -84,11 +100,11 @@ func (i *polarisAgentInvoker) Invoke(
 	if resolved == nil {
 		return nil, errors.New("polaris resolver returned an empty Agent")
 	}
-	client, err := i.newClient(ctx, request.Candidate, resolved)
+	client, err := i.newClient(ctx, request, resolved, admit)
 	if err != nil {
 		return nil, err
 	}
-	requestOptions := make([]a2aclient.RequestOption, 0, 2)
+	var requestOptions []a2aclient.RequestOption
 	if i.requestOptions != nil {
 		custom, err := i.requestOptions(ctx, request.Candidate)
 		if err != nil {
@@ -100,10 +116,7 @@ func (i *polarisAgentInvoker) Invoke(
 			}
 		}
 	}
-	// Chain headers are applied last so a custom factory cannot replace the
-	// trusted hop budget with a looser value.
-	requestOptions = append(requestOptions,
-		a2aclient.WithRequestHeaders(agentchain.Headers(request.Chain)))
+	sendStarted := time.Now()
 	response, err := client.SendMessage(ctx, protocol.SendMessageParams{
 		RPCID: protocol.GenerateRPCID(),
 		Message: protocol.NewMessage(
@@ -111,6 +124,7 @@ func (i *polarisAgentInvoker) Invoke(
 			[]*protocol.Part{protocol.NewTextPart(request.Task)},
 		),
 	}, requestOptions...)
+	adaptermetrics.ReportAutoDiscoveryDuration(request.Candidate.Namespace, "a2a", time.Since(sendStarted))
 	if err != nil {
 		return nil, err
 	}
@@ -119,12 +133,13 @@ func (i *polarisAgentInvoker) Invoke(
 
 func (i *polarisAgentInvoker) newClient(
 	ctx context.Context,
-	candidate AgentCandidate,
+	request AgentInvocationRequest,
 	resolved *adapternaming.ResolvedAgent,
+	admit func() error,
 ) (*a2aclient.A2AClient, error) {
 	options := make([]a2aclient.Option, 0, 5)
 	if i.clientOptions != nil {
-		custom, err := i.clientOptions(ctx, candidate)
+		custom, err := i.clientOptions(ctx, request.Candidate)
 		if err != nil {
 			return nil, fmt.Errorf("create A2A client options: %w", err)
 		}
@@ -144,6 +159,8 @@ func (i *polarisAgentInvoker) newClient(
 		a2aclient.WithTenant(strings.TrimSpace(resolved.Tenant)),
 		a2aclient.WithHTTPReqHandler(boundedA2AHTTPHandler{
 			maxBytes: i.responseLimit(),
+			chain:    request.Chain,
+			admit:    admit,
 		}),
 	)
 	client, err := a2aclient.NewA2AClient(resolved.Endpoint, options...)
@@ -160,10 +177,18 @@ func (i *polarisAgentInvoker) responseLimit() int64 {
 	return maxA2AResponseBytes
 }
 
-// boundedA2AHTTPHandler 保留 A2A 客户端已配置的 HTTP Client 与认证，
-// 只限制单次响应体，避免远端 Agent 在结果截断前消耗不受控的内存。
+type a2aHTTPStatusError int
+
+func (e a2aHTTPStatusError) Error() string {
+	return fmt.Sprintf("A2A endpoint returned HTTP status %d", e)
+}
+
+// boundedA2AHTTPHandler keeps the supplied transport and authentication, while
+// finalizing the chain headers and admitting the call at the send boundary.
 type boundedA2AHTTPHandler struct {
 	maxBytes int64
+	chain    ChainContext
+	admit    func() error
 }
 
 func (h boundedA2AHTTPHandler) Handle(
@@ -172,7 +197,12 @@ func (h boundedA2AHTTPHandler) Handle(
 	if client == nil {
 		return nil, errors.New("A2A HTTP client is nil")
 	}
-	response, err := client.Do(request.WithContext(ctx))
+	callClient := *client
+	callClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	callClient.Transport = a2aInvocationTransport{base: client.Transport, chain: h.chain, admit: h.admit}
+	response, err := callClient.Do(request.WithContext(ctx))
 	if err != nil {
 		if response != nil && response.Body != nil {
 			_ = response.Body.Close()
@@ -182,37 +212,58 @@ func (h boundedA2AHTTPHandler) Handle(
 	if response == nil || response.Body == nil {
 		return nil, errors.New("A2A HTTP response body is nil")
 	}
+	bodyReader := response.Body
+	defer func() { _ = bodyReader.Close() }()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return nil, a2aHTTPStatusError(response.StatusCode)
+	}
 	if response.ContentLength > h.maxBytes {
-		_ = response.Body.Close()
 		return nil, fmt.Errorf("%w: content length %d exceeds %d",
 			errA2AResponseTooLarge, response.ContentLength, h.maxBytes)
 	}
-	response.Body = &boundedA2AResponseBody{
-		body:  response.Body,
-		limit: &io.LimitedReader{R: response.Body, N: h.maxBytes + 1},
-		max:   h.maxBytes,
+	body, err := io.ReadAll(io.LimitReader(bodyReader, h.maxBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read A2A response: %w", err)
 	}
+	if int64(len(body)) > h.maxBytes {
+		return nil, errA2AResponseTooLarge
+	}
+	if response.ContentLength >= 0 && int64(len(body)) != response.ContentLength {
+		return nil, io.ErrUnexpectedEOF
+	}
+	response.Body = io.NopCloser(bytes.NewReader(body))
 	return response, nil
 }
 
-type boundedA2AResponseBody struct {
-	body  io.ReadCloser
-	limit *io.LimitedReader
-	max   int64
-	read  int64
+type a2aInvocationTransport struct {
+	base  http.RoundTripper
+	chain ChainContext
+	admit func() error
 }
 
-func (b *boundedA2AResponseBody) Read(buffer []byte) (int, error) {
-	read, err := b.limit.Read(buffer)
-	b.read += int64(read)
-	if b.read > b.max {
-		return read, errA2AResponseTooLarge
+func (t a2aInvocationTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport
 	}
-	return read, err
-}
-
-func (b *boundedA2AResponseBody) Close() error {
-	return b.body.Close()
+	sendRequest := request.Clone(request.Context())
+	agentchain.SetHeaders(sendRequest.Header, t.chain)
+	// Stop the underlying transport from retrying a request with a message
+	// body. Keep the original GetBody for net/http's 307/308 handling.
+	sendRequest.GetBody = nil
+	err := sendRequest.Context().Err()
+	if err == nil && t.admit != nil {
+		// Admission and search invalidation use the same lock. Once admitted,
+		// this call proceeds without holding the lock during network I/O.
+		err = t.admit()
+	}
+	if err != nil {
+		if sendRequest.Body != nil {
+			_ = sendRequest.Body.Close()
+		}
+		return nil, err
+	}
+	return base.RoundTrip(sendRequest)
 }
 
 func (r *Runtime) instanceLister() (adapternaming.InstanceLister, error) {

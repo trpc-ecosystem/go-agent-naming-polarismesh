@@ -238,14 +238,16 @@ coordinator := llmagent.New(
 	llmagent.WithModel(modelInstance),
 	llmagent.WithTools(discovery.Tools()),
 	llmagent.WithToolFilter(discovery.ToolFilter()),
+	llmagent.WithAgentCallbacks(frameworkagent.NewCallbacks().RegisterBeforeAgent(discovery.BeforeAgent)),
 )
 ```
 
 候选 ID 是不透明值，并限定在一次根运行内。新的搜索会使上一批 ID 失效。
 尚未发起远程调用的在途调用也会在发起前再次核对候选代次。调用时会重新核对
-选中的目录条目，只查询该服务，拒绝名称不一致的 AgentCard，排除推空保护
+选中的目录条目，只查询该服务，检查实例原始命名空间和服务名，拒绝名称不一致的 AgentCard，排除推空保护
 实例，再发送一次阻塞的 A2A 1.0 请求。
-`DiscoverSubAgents` 从同一候选池返回懒加载 SubAgent，供请求专属协调者使用。
+`BeforeAgent` 在 Runner 为工具创建调用视图前初始化候选池。需要 handoff 时，
+在请求专属协调者的回调中调用 `DiscoverSubAgents` 并装入懒加载 SubAgent。
 
 `WithStaticTargetMatcher` 既隐藏两个工具，也会拒绝同一静态命中运行中的
 工具直接调用和 `DiscoverSubAgents`。默认调用器使用
@@ -260,12 +262,11 @@ coordinator := llmagent.New(
 真实 Polaris 目录适配放在 `polaris_agent_discovery` 构建标签后，因此当前
 分支仍可用 `polaris-go v1.8.0` 构建。启用该标签时，需要使用暴露
 `NewAgentDiscoveryAPIByContext` 的 `polaris-go` 版本。目录查询可通过
-`WithCatalogContext` 传递本次调用凭证。现有 `ConsumerAPI.GetInstances`
-没有 Context，因此按调用方隔离的实例凭证需要
-`naming.ContextInstanceLister`；默认 lister 使用 SDKContext token。配置
-`WithCatalogContext` 但未提供 Context 感知的 lister 时，默认调用器会失败
-关闭。忽略 `SERVICE_TYPE_AI_AGENT` 的服务端会被识别为不支持，不会把普通
-微服务作为 Agent 候选返回。
+`WithCatalogToken` 在运行 Context 上设置调用凭证，也可以在
+`WithCatalogContext` 回调中设置。现有 `ConsumerAPI.GetInstances`
+没有 Context。调用方凭证需要 `naming.ContextInstanceLister` 通过
+`CatalogTokenFromContext` 获取并使用本次凭证。默认 lister 使用 SDKContext
+token。目录响应带有非 Agent 条目时，SDK 返回不支持 Agent 目录。
 
 能够继续委派的接收端应安装带上游校验器的
 `server/a2a.WithChainContext`。完整用法见

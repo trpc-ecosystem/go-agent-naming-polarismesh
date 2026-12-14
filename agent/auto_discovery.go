@@ -22,7 +22,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/polarismesh/polaris-go/pkg/model"
-	"google.golang.org/grpc/metadata"
 	a2aclient "trpc.group/trpc-go/trpc-a2a-go/v2/client"
 	frameworkagent "trpc.group/trpc-go/trpc-agent-go/agent"
 	frameworkevent "trpc.group/trpc-go/trpc-agent-go/event"
@@ -52,6 +51,8 @@ const (
 	maxInvocationResultRunes = 128 * 1024
 )
 
+var errAutoDiscoveryDisabled = errors.New("dynamic Agent discovery is not enabled")
+
 const (
 	// DiscoveryReasonNoEligibleMatch means the catalog had no relevant candidate.
 	DiscoveryReasonNoEligibleMatch = "no_eligible_match"
@@ -63,6 +64,14 @@ const (
 	DiscoveryReasonInvalidCatalog = "invalid_catalog"
 	// DiscoveryReasonRateLimited means the catalog request exceeded a server limit.
 	DiscoveryReasonRateLimited = "rate_limited"
+	// DiscoveryReasonInvalidRequest means the SDK rejected the discovery request or credentials.
+	DiscoveryReasonInvalidRequest = "invalid_request"
+	// DiscoveryReasonClosed means the SDK or runtime is closed.
+	DiscoveryReasonClosed = "discovery_closed"
+	// DiscoveryReasonUnsupported means the server or SDK lacks Agent discovery.
+	DiscoveryReasonUnsupported = "discovery_unsupported"
+	// DiscoveryReasonTimeout means the discovery budget or server deadline expired.
+	DiscoveryReasonTimeout = "discovery_timeout"
 	// DiscoveryReasonCatalogTooLarge means the catalog exceeded the processing bound.
 	DiscoveryReasonCatalogTooLarge = "catalog_too_large"
 	// DiscoveryReasonStaticFallback means a statically configured Agent replaced the catalog result.
@@ -92,6 +101,10 @@ const (
 	InvocationStatusHopLimitExceeded = "hop_limit_exceeded"
 	// InvocationStatusInvocationFailed means the remote call failed before returning a protocol result.
 	InvocationStatusInvocationFailed = "invocation_failed"
+	// InvocationStatusRequestRejected means the remote endpoint rejected the call or its credentials.
+	InvocationStatusRequestRejected = "request_rejected"
+	// InvocationStatusRevalidationFailed means the catalog returned an error while rechecking the candidate.
+	InvocationStatusRevalidationFailed = "revalidation_failed"
 )
 
 // AgentSkillSummary is the bounded Skill information exposed to the model.
@@ -128,12 +141,15 @@ type AgentInvocationResult struct {
 	TaskID string
 }
 
-// AgentInvoker invokes one selected candidate.
+// AgentInvoker invokes one selected candidate. Custom invokers are admitted
+// when Invoke starts and must honor the supplied context and chain.
 type AgentInvoker interface {
 	Invoke(ctx context.Context, request AgentInvocationRequest) (*AgentInvocationResult, error)
 }
 
-// CatalogContextProvider attaches per-call catalog credentials to ctx.
+// CatalogContextProvider attaches catalog metadata to ctx. Use WithCatalogToken
+// for per-call credentials. If it returns a separate context, only metadata,
+// the catalog token, and its deadline are carried into the original call.
 type CatalogContextProvider func(ctx context.Context) (context.Context, error)
 
 // A2AClientOptionsFactory creates client options for one selected candidate.
@@ -155,8 +171,8 @@ type StaticAgent struct {
 	Service   string
 }
 
-// StaticFallback returns a statically configured Agent when the catalog is unavailable.
-type StaticFallback func(ctx context.Context, query string) (StaticAgent, bool)
+// StaticFallback selects an authorized static Agent for the original root task.
+type StaticFallback func(ctx context.Context, task string) (StaticAgent, bool)
 
 // StaticTargetMatcher reports whether the current run already has a static target.
 type StaticTargetMatcher func(ctx context.Context) bool
@@ -233,18 +249,17 @@ func WithAutoDiscoveryProtocolBinding(binding string) AutoDiscoveryOption {
 
 // AutoDiscovery owns the model-visible dynamic Agent discovery tools.
 type AutoDiscovery struct {
-	runtime         *Runtime
-	config          adapterconfig.AutoDiscoveryConfig
-	namespace       string
-	selfService     string
-	catalog         AgentCatalog
-	invoker         AgentInvoker
-	catalogContext  CatalogContextProvider
-	staticFallback  StaticFallback
-	staticMatcher   StaticTargetMatcher
-	protocolBinding string
-	stateKey        string
-	tools           []tool.Tool
+	runtime        *Runtime
+	config         adapterconfig.AutoDiscoveryConfig
+	namespace      string
+	selfService    string
+	catalog        AgentCatalog
+	invoker        AgentInvoker
+	catalogContext CatalogContextProvider
+	staticFallback StaticFallback
+	staticMatcher  StaticTargetMatcher
+	stateKey       string
+	tools          []tool.Tool
 }
 
 type discoverAgentsInput struct {
@@ -263,6 +278,7 @@ type discoveredCandidate struct {
 type discoverAgentsOutput struct {
 	Candidates []discoveredCandidate `json:"candidates"`
 	Reason     string                `json:"reason,omitempty"`
+	Fallback   *invokeAgentOutput    `json:"fallback,omitempty"`
 }
 
 type invokeAgentInput struct {
@@ -271,8 +287,9 @@ type invokeAgentInput struct {
 }
 
 type invokeAgentOutput struct {
-	CandidateID string `json:"candidate_id"`
+	CandidateID string `json:"candidate_id,omitempty"`
 	Status      string `json:"status"`
+	Reason      string `json:"reason,omitempty"`
 	Text        string `json:"text,omitempty"`
 	TaskID      string `json:"task_id,omitempty"`
 	Message     string `json:"message,omitempty"`
@@ -280,8 +297,10 @@ type invokeAgentOutput struct {
 
 // DiscoveredSubAgents contains lazy Agents for one request-scoped coordinator.
 type DiscoveredSubAgents struct {
-	Agents []frameworkagent.Agent
-	Reason string
+	Agents         []frameworkagent.Agent
+	Reason         string
+	Fallback       *AgentInvocationResult
+	FallbackReason string
 }
 
 type discoveredAgent struct {
@@ -291,10 +310,18 @@ type discoveredAgent struct {
 }
 
 type candidatePool struct {
-	mu         sync.Mutex
-	rootID     string
-	generation uint64
+	mu                sync.Mutex
+	rootID            string
+	rootTask          string
+	search            *candidateSearch
+	fallbackAttempted bool
+	staticHit         sync.Once
+}
+
+type candidateSearch struct {
 	candidates map[string]AgentCandidate
+	credential catalogCredential
+	hit        sync.Once
 }
 
 type candidateQuery struct {
@@ -303,7 +330,24 @@ type candidateQuery struct {
 	bigrams    []string
 }
 
-var autoDiscoveryStateMu sync.Mutex
+var (
+	autoDiscoveryStateMu sync.Mutex
+	errDiscoveryContext  = errors.New("agent discovery requires a context")
+	errCandidateExpired  = errors.New("candidate is no longer current, run discover_agents again")
+)
+
+type discoveryTool struct {
+	tool.CallableTool
+}
+
+func (t discoveryTool) Call(ctx context.Context, args []byte) (any, error) {
+	if ctx == nil {
+		return nil, errDiscoveryContext
+	}
+	return t.CallableTool.Call(ctx, args)
+}
+
+func (discoveryTool) IsConcurrencySafe() bool { return false }
 
 var (
 	_ AgentInvoker         = (*polarisAgentInvoker)(nil)
@@ -323,16 +367,15 @@ func (r *Runtime) NewAutoDiscovery(options ...AutoDiscoveryOption) (*AutoDiscove
 		}
 	}
 	discovery := &AutoDiscovery{
-		runtime:         r,
-		config:          config.AutoDiscovery,
-		namespace:       config.Namespace,
-		selfService:     config.ServiceName,
-		catalog:         resolved.catalog,
-		catalogContext:  resolved.catalogContext,
-		staticFallback:  resolved.staticFallback,
-		staticMatcher:   resolved.staticMatcher,
-		protocolBinding: resolved.protocolBinding,
-		stateKey:        "polaris:auto-discovery:" + uuid.NewString(),
+		runtime:        r,
+		config:         config.AutoDiscovery,
+		namespace:      config.Namespace,
+		selfService:    config.ServiceName,
+		catalog:        resolved.catalog,
+		catalogContext: resolved.catalogContext,
+		staticFallback: resolved.staticFallback,
+		staticMatcher:  resolved.staticMatcher,
+		stateKey:       "polaris:auto-discovery:" + uuid.NewString(),
 	}
 	if !config.AutoDiscovery.Enabled {
 		return discovery, nil
@@ -343,29 +386,26 @@ func (r *Runtime) NewAutoDiscovery(options ...AutoDiscoveryOption) (*AutoDiscove
 	discovery.invoker = resolved.invoker
 	if discovery.invoker == nil {
 		discovery.invoker = &polarisAgentInvoker{
-			runtime:              r,
-			protocolBinding:      resolved.protocolBinding,
-			clientOptions:        resolved.clientOptions,
-			requestOptions:       resolved.requestOptions,
-			requireContextLister: resolved.catalogContext != nil,
+			runtime:         r,
+			protocolBinding: resolved.protocolBinding,
+			clientOptions:   resolved.clientOptions,
+			requestOptions:  resolved.requestOptions,
 		}
 	}
 	discovery.tools = []tool.Tool{
-		function.NewFunctionTool(
+		discoveryTool{function.NewFunctionTool(
 			discovery.discover,
 			function.WithName(DiscoverAgentsToolName),
 			function.WithDescription(
 				"Find authorized A2A Agents that can help with a task. "+
-					"Use the returned candidate_id with invoke_agent."),
-			function.WithConcurrencySafe(false),
-		),
-		function.NewFunctionTool(
+					"Use a returned candidate_id with invoke_agent. If the result contains fallback, use its status and result."),
+		)},
+		discoveryTool{function.NewFunctionTool(
 			discovery.invoke,
 			function.WithName(InvokeAgentToolName),
 			function.WithDescription(
 				"Invoke one Agent selected from the latest discover_agents result."),
-			function.WithConcurrencySafe(false),
-		),
+		)},
 	}
 	return discovery, nil
 }
@@ -381,6 +421,70 @@ func (d *AutoDiscovery) Tools() []tool.Tool {
 		return nil
 	}
 	return append([]tool.Tool(nil), d.tools...)
+}
+
+// BeforeAgent initializes discovery for the actual invocation before the agent
+// starts its flow. Register it with the coordinator's agent callbacks when using
+// the discovery tools. A handoff callback can call it before DiscoverSubAgents.
+func (d *AutoDiscovery) BeforeAgent(
+	ctx context.Context, args *frameworkagent.BeforeAgentArgs,
+) (*frameworkagent.BeforeAgentResult, error) {
+	if !d.Enabled() {
+		return nil, nil
+	}
+	if ctx == nil || args == nil || args.Invocation == nil {
+		return nil, errors.New("agent discovery requires a tRPC-Agent-Go invocation context")
+	}
+	ctx = frameworkagent.NewInvocationContext(ctx, args.Invocation)
+	pool, err := d.poolForContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if d.staticTargetMatched(ctx) {
+		pool.staticHit.Do(func() { adaptermetrics.ReportAutoDiscoveryStaticMatch(d.namespace) })
+	}
+	return &frameworkagent.BeforeAgentResult{Context: ctx}, nil
+}
+
+// SubAgentCallback installs lazy candidates during a request-scoped
+// coordinator's invocation. Use runner.NewRunnerWithAgentFactory to give each
+// run its own coordinator. A static fallback returns its result directly to
+// the caller.
+func (d *AutoDiscovery) SubAgentCallback(query string, topK *int) frameworkagent.BeforeAgentCallbackStructured {
+	if topK != nil {
+		limit := *topK
+		topK = &limit
+	}
+	return func(ctx context.Context, args *frameworkagent.BeforeAgentArgs) (*frameworkagent.BeforeAgentResult, error) {
+		run, err := d.BeforeAgent(ctx, args)
+		if err != nil || run == nil {
+			return run, err
+		}
+		if d.staticTargetMatched(run.Context) {
+			return run, nil
+		}
+		coordinator, ok := args.Invocation.Agent.(frameworkagent.SubAgentSetter)
+		if !ok {
+			return nil, errors.New("coordinator must implement SubAgentSetter")
+		}
+		discovered, err := d.DiscoverSubAgents(run.Context, query, topK)
+		if err != nil {
+			return nil, err
+		}
+		coordinator.SetSubAgents(discovered.Agents)
+		if fallback := discovered.Fallback; fallback != nil {
+			text := fallback.Text
+			if fallback.Status != InvocationStatusCompleted {
+				text = fallback.Status + ": " + text
+			}
+			run.CustomResponse = &frameworkmodel.Response{
+				Object:  frameworkmodel.ObjectTypeChatCompletion,
+				Done:    true,
+				Choices: []frameworkmodel.Choice{{Message: frameworkmodel.NewAssistantMessage(text)}},
+			}
+		}
+		return run, nil
+	}
 }
 
 // ToolFilter hides discovery tools when a static target already matched.
@@ -401,43 +505,26 @@ func (d *AutoDiscovery) ToolFilter() tool.FilterFunc {
 }
 
 func (d *AutoDiscovery) staticTargetMatched(ctx context.Context) bool {
-	return d != nil && d.staticMatcher != nil && d.staticMatcher(ctx)
+	return ctx != nil && d != nil && d.staticMatcher != nil && d.staticMatcher(ctx)
 }
 
 func (d *AutoDiscovery) discover(
 	ctx context.Context, input discoverAgentsInput,
 ) (discoverAgentsOutput, error) {
+	if !d.Enabled() {
+		return discoverAgentsOutput{}, errAutoDiscoveryDisabled
+	}
 	if d.staticTargetMatched(ctx) {
 		return discoverAgentsOutput{}, errors.New("dynamic Agent discovery is disabled for a statically matched run")
 	}
-	query := strings.TrimSpace(input.Query)
-	if query == "" {
-		return discoverAgentsOutput{}, errors.New("query must not be empty")
-	}
-	if utf8.RuneCountInString(query) > maxDiscoverQueryRunes {
-		return discoverAgentsOutput{}, fmt.Errorf("query exceeds %d characters", maxDiscoverQueryRunes)
-	}
-	topK, err := resolveTopK(input.TopK, d.config.MaxCandidates)
+	candidates, reason, fallback, err := d.search(ctx, input.Query, input.TopK)
 	if err != nil {
 		return discoverAgentsOutput{}, err
-	}
-	pool, rootID, err := d.poolForContext(ctx)
-	if err != nil {
-		return discoverAgentsOutput{}, err
-	}
-	generation := pool.begin()
-	started := time.Now()
-	candidates, reason, err := d.searchCandidates(ctx, query, topK)
-	if err != nil {
-		return discoverAgentsOutput{}, err
-	}
-	if !pool.commit(generation, candidates) {
-		reason = DiscoveryReasonSuperseded
-		candidates = nil
 	}
 	output := discoverAgentsOutput{
 		Candidates: make([]discoveredCandidate, 0, len(candidates)),
 		Reason:     reason,
+		Fallback:   fallback,
 	}
 	for _, candidate := range candidates {
 		output.Candidates = append(output.Candidates, discoveredCandidate{
@@ -448,66 +535,144 @@ func (d *AutoDiscovery) discover(
 			AgentCardURL: candidate.AgentCardURL,
 		})
 	}
+	return output, nil
+}
+
+func (d *AutoDiscovery) search(
+	ctx context.Context, query string, topK *int,
+) ([]AgentCandidate, string, *invokeAgentOutput, error) {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return nil, "", nil, errors.New("query must not be empty")
+	}
+	if utf8.RuneCountInString(query) > maxDiscoverQueryRunes {
+		return nil, "", nil, fmt.Errorf("query exceeds %d characters", maxDiscoverQueryRunes)
+	}
+	limit, err := resolveTopK(topK, d.config.MaxCandidates)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	pool, err := d.poolForContext(ctx)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	chain, err := d.chainForContext(ctx, pool.rootID)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	search := pool.begin()
+	started := time.Now()
+	candidates, credential, reason, catalogErr := d.searchCandidates(ctx, query, limit)
+	elapsed := time.Since(started)
+	adaptermetrics.ReportAutoDiscoveryDuration(d.namespace, "search", elapsed)
+	if err := ctx.Err(); err != nil {
+		adaptermetrics.ReportAutoDiscoverySearch(d.namespace, "canceled")
+		return nil, "", nil, err
+	}
+	if catalogErr != nil {
+		reason = catalogErrorReason(catalogErr)
+		if reason == DiscoveryReasonUnsupported || reason == DiscoveryReasonTimeout {
+			reason = DiscoveryReasonUnavailable
+		}
+	}
+	if !pool.commit(search, candidates, credential) {
+		candidates = nil
+		reason = DiscoveryReasonSuperseded
+	}
 	outcome := reason
+	if catalogErr != nil && reason != DiscoveryReasonSuperseded {
+		outcome = catalogErrorReason(catalogErr)
+	}
 	if outcome == "" {
 		outcome = "success"
 	}
 	adaptermetrics.ReportAutoDiscoverySearch(d.namespace, outcome)
 	log.Infof(
 		"Polaris Agent auto discovery search: chain_id=%s namespace=%s outcome=%s matches=%d elapsed=%s",
-		rootID, d.namespace, outcome, len(output.Candidates), time.Since(started))
-	return output, nil
+		chain.ID, d.namespace, outcome, len(candidates), elapsed)
+	if reason == DiscoveryReasonUnavailable && canFallbackCatalogError(catalogErr) {
+		fallback, err := d.tryStaticFallback(ctx, pool, search, catalogErr)
+		if fallback != nil {
+			return nil, DiscoveryReasonStaticFallback, fallback, err
+		}
+		return nil, reason, nil, err
+	}
+	return candidates, reason, nil, nil
 }
 
 func (d *AutoDiscovery) searchCandidates(
 	ctx context.Context, query string, topK int,
-) ([]AgentCandidate, string, error) {
+) ([]AgentCandidate, catalogCredential, string, error) {
 	catalogContext, cancel, err := d.boundedCatalogContext(ctx)
 	if err != nil {
-		return nil, "", err
+		return nil, catalogCredential{}, "", err
 	}
 	defer cancel()
+	credential := credentialForCatalog(catalogContext)
 	catalog, err := d.agentCatalog()
 	if err != nil {
-		return nil, "", err
+		return nil, credential, "", err
 	}
 	response, err := catalog.DiscoverAgentServices(catalogContext, d.namespace)
+	if ctxErr := catalogContext.Err(); ctxErr != nil {
+		return nil, credential, "", ctxErr
+	}
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, "", ctx.Err()
-		}
-		log.Infof("Polaris Agent auto discovery catalog query failed: namespace=%s error=%v",
-			d.namespace, err)
-		reason := catalogErrorReason(err)
-		if !canFallbackCatalogError(err) || d.staticFallback == nil {
-			return nil, reason, nil
-		}
-		fallbackCtx, fallbackCancel := d.withRequestTimeout(ctx)
-		defer fallbackCancel()
-		fallback, ok := d.staticFallback(fallbackCtx, query)
-		if !ok {
-			return nil, reason, nil
-		}
-		candidate, valid := d.newStaticCandidate(fallback)
-		if !valid {
-			log.Warnf("Polaris Agent auto discovery ignored an invalid static fallback for namespace %s",
-				d.namespace)
-			return nil, reason, nil
-		}
-		adaptermetrics.ReportAutoDiscoveryFallback(d.namespace)
-		return []AgentCandidate{candidate}, DiscoveryReasonStaticFallback, nil
+		return nil, credential, "", err
 	}
 	if response == nil {
-		return nil, DiscoveryReasonInvalidCatalog, nil
+		return nil, credential, DiscoveryReasonInvalidCatalog, nil
 	}
 	if len(response.Services) > maxCatalogServices {
-		return nil, DiscoveryReasonCatalogTooLarge, nil
+		return nil, credential, DiscoveryReasonCatalogTooLarge, nil
 	}
 	candidates := d.rankCandidates(response.Services, query, topK)
-	if len(candidates) == 0 {
-		return nil, DiscoveryReasonNoEligibleMatch, nil
+	if err := catalogContext.Err(); err != nil {
+		return nil, credential, "", err
 	}
-	return candidates, "", nil
+	if len(candidates) == 0 {
+		return nil, credential, DiscoveryReasonNoEligibleMatch, nil
+	}
+	return candidates, credential, "", nil
+}
+
+func (d *AutoDiscovery) tryStaticFallback(
+	ctx context.Context, pool *candidatePool, search *candidateSearch, catalogErr error,
+) (*invokeAgentOutput, error) {
+	if d.staticFallback == nil || validateInvocationTask(pool.rootTask) != nil || !pool.canFallback(search) {
+		return nil, nil
+	}
+	fallbackCtx, cancel := d.withRequestTimeout(ctx)
+	defer cancel()
+	target, ok := d.staticFallback(fallbackCtx, pool.rootTask)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !ok || fallbackCtx.Err() != nil {
+		return nil, nil
+	}
+	candidate, valid := d.newStaticCandidate(target)
+	if !valid {
+		log.Warnf("Polaris Agent auto discovery ignored an invalid static fallback for namespace %s", d.namespace)
+		return nil, nil
+	}
+	reason := catalogErrorReason(catalogErr)
+	admit := func() error {
+		if !pool.admitFallback(search) {
+			return errCandidateExpired
+		}
+		adaptermetrics.ReportAutoDiscoveryFallback(d.namespace, reason)
+		return nil
+	}
+	result, err := d.invokeCandidate(ctx, fallbackCtx, pool, nil, candidate, pool.rootTask, admit)
+	if err != nil {
+		return nil, err
+	}
+	if result.Status == InvocationStatusCandidateExpired {
+		return nil, nil
+	}
+	result.Reason = reason
+	return &result, nil
 }
 
 func (d *AutoDiscovery) agentCatalog() (AgentCatalog, error) {
@@ -526,36 +691,43 @@ func (d *AutoDiscovery) revalidateCandidate(
 ) (string, error) {
 	catalog, err := d.agentCatalog()
 	if err != nil {
-		return "", err
+		return InvocationStatusRevalidationFailed, err
 	}
 	response, err := catalog.DiscoverAgentServices(catalogCtx, d.namespace)
+	if ctxErr := callerCtx.Err(); ctxErr != nil {
+		return "", ctxErr
+	}
+	if ctxErr := catalogCtx.Err(); ctxErr != nil {
+		err = ctxErr
+	}
 	if err != nil {
-		if callerCtx.Err() != nil {
-			return "", callerCtx.Err()
-		}
-		log.Infof("Polaris Agent auto discovery candidate revalidation failed: namespace=%s service=%s error=%v",
-			d.namespace, candidate.Service, err)
 		if catalogErrorReason(err) == DiscoveryReasonPermissionDenied {
 			return InvocationStatusCandidateUnauthorized, nil
 		}
-		return InvocationStatusCandidateUnavailable, nil
+		return InvocationStatusRevalidationFailed, err
 	}
-	if response == nil || len(response.Services) > maxCatalogServices {
-		return InvocationStatusCandidateUnavailable, nil
+	if response == nil {
+		return InvocationStatusRevalidationFailed, model.NewSDKError(
+			model.ErrCodeInvalidResponse, nil, "Polaris returned an empty Agent catalog")
+	}
+	if len(response.Services) > maxCatalogServices {
+		return InvocationStatusRevalidationFailed, model.NewSDKError(
+			model.ErrCodeRequestLimit, nil, "Polaris Agent catalog exceeds the adapter limit")
 	}
 	for _, service := range response.Services {
 		if service.Namespace == candidate.Namespace && service.Name == candidate.Service {
 			return "", nil
 		}
 	}
-	log.Infof("Polaris Agent auto discovery candidate revalidation found no match: namespace=%s service=%s catalog_size=%d",
-		d.namespace, candidate.Service, len(response.Services))
 	return InvocationStatusCandidateExpired, nil
 }
 
 func (d *AutoDiscovery) invoke(
 	ctx context.Context, input invokeAgentInput,
 ) (invokeAgentOutput, error) {
+	if !d.Enabled() {
+		return invokeAgentOutput{}, errAutoDiscoveryDisabled
+	}
 	if d.staticTargetMatched(ctx) {
 		return invokeAgentOutput{}, errors.New("dynamic Agent discovery is disabled for a statically matched run")
 	}
@@ -564,38 +736,49 @@ func (d *AutoDiscovery) invoke(
 	if candidateID == "" {
 		return invokeAgentOutput{}, errors.New("candidate_id must not be empty")
 	}
-	if task == "" {
-		return invokeAgentOutput{}, errors.New("task must not be empty")
+	if err := validateInvocationTask(task); err != nil {
+		return invokeAgentOutput{}, err
 	}
-	if utf8.RuneCountInString(task) > maxInvokeTaskRunes {
-		return invokeAgentOutput{}, fmt.Errorf("task exceeds %d characters", maxInvokeTaskRunes)
-	}
-	pool, rootID, err := d.poolForContext(ctx)
+	pool, err := d.poolForContext(ctx)
 	if err != nil {
 		return invokeAgentOutput{}, err
 	}
-	candidate, generation, ok := pool.lookup(candidateID)
+	candidate, search, ok := pool.lookup(candidateID)
 	if !ok {
-		adaptermetrics.ReportAutoDiscoveryInvocation(d.namespace, InvocationStatusCandidateExpired)
-		return invokeAgentOutput{
-			CandidateID: candidateID,
-			Status:      InvocationStatusCandidateExpired,
-			Message:     "candidate is no longer current, run discover_agents again",
-		}, nil
+		return d.candidateExpired(candidateID), nil
 	}
-	return d.invokeCandidate(ctx, rootID, pool, generation, candidateID, candidate, task)
+	return d.invokeCandidate(ctx, ctx, pool, search, candidate, task, nil)
+}
+
+func validateInvocationTask(task string) error {
+	if strings.TrimSpace(task) == "" {
+		return errors.New("task must not be empty")
+	}
+	if utf8.RuneCountInString(task) > maxInvokeTaskRunes {
+		return fmt.Errorf("task exceeds %d characters", maxInvokeTaskRunes)
+	}
+	return nil
+}
+
+func (d *AutoDiscovery) candidateExpired(candidateID string) invokeAgentOutput {
+	adaptermetrics.ReportAutoDiscoveryInvocation(d.namespace, InvocationStatusCandidateExpired)
+	return invokeAgentOutput{
+		CandidateID: candidateID,
+		Status:      InvocationStatusCandidateExpired,
+		Message:     errCandidateExpired.Error(),
+	}
 }
 
 func (d *AutoDiscovery) invokeCandidate(
 	ctx context.Context,
-	rootID string,
+	budgetCtx context.Context,
 	pool *candidatePool,
-	generation uint64,
-	candidateID string,
+	search *candidateSearch,
 	candidate AgentCandidate,
 	task string,
+	admit func() error,
 ) (invokeAgentOutput, error) {
-	chain, err := d.chainForContext(ctx, rootID)
+	chain, err := d.chainForContext(ctx, pool.rootID)
 	if err != nil {
 		return invokeAgentOutput{}, err
 	}
@@ -605,77 +788,141 @@ func (d *AutoDiscovery) invokeCandidate(
 		log.Warnf("Polaris Agent auto discovery rejected a call at the hop limit: chain_id=%s hop=%d max=%d",
 			chain.ID, chain.HopCount, chain.MaxHops)
 		return invokeAgentOutput{
-			CandidateID: candidateID,
+			CandidateID: candidate.ID,
 			Status:      InvocationStatusHopLimitExceeded,
 			Message:     "remote Agent hop limit reached",
 		}, nil
 	}
-	callCtx, cancel, err := d.boundedCatalogContext(ctx)
+	callCtx, cancel, err := d.boundedCatalogContext(budgetCtx)
 	if err != nil {
-		return invokeAgentOutput{}, err
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return invokeAgentOutput{}, ctxErr
+		}
+		status := InvocationStatusRevalidationFailed
+		if search == nil {
+			status = InvocationStatusInvocationFailed
+		}
+		return invokeAgentOutput{
+			CandidateID: candidate.ID,
+			Status:      status,
+			Reason:      catalogErrorReason(err),
+			Message:     "Agent invocation context could not be prepared",
+		}, nil
 	}
 	defer cancel()
-	if candidate.Source == "catalog" {
-		status, err := d.revalidateCandidate(ctx, callCtx, candidate)
-		if err != nil {
-			return invokeAgentOutput{}, err
+	if admit == nil && search == nil {
+		return invokeAgentOutput{}, errors.New("Agent invocation requires a candidate or fallback admission")
+	}
+	if search != nil {
+		if search.credential != credentialForCatalog(callCtx) {
+			adaptermetrics.ReportAutoDiscoveryInvocation(d.namespace, InvocationStatusCandidateUnauthorized)
+			return invokeAgentOutput{
+				CandidateID: candidate.ID,
+				Status:      InvocationStatusCandidateUnauthorized,
+				Message:     "catalog credentials changed, run discover_agents again",
+			}, nil
+		}
+		revalidationStarted := time.Now()
+		status, revalidationErr := d.revalidateCandidate(ctx, callCtx, candidate)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return invokeAgentOutput{}, ctxErr
 		}
 		if status != "" {
+			if status == InvocationStatusCandidateExpired {
+				return d.candidateExpired(candidate.ID), nil
+			}
 			adaptermetrics.ReportAutoDiscoveryInvocation(d.namespace, status)
 			message := "candidate is no longer visible, run discover_agents again"
-			if status == InvocationStatusCandidateUnavailable {
+			reason := DiscoveryReasonPermissionDenied
+			if revalidationErr != nil {
 				message = "candidate could not be revalidated"
+				reason = catalogErrorReason(revalidationErr)
 			}
+			log.Infof("Polaris Agent candidate revalidation: chain_id=%s namespace=%s status=%s reason=%s elapsed=%s",
+				chain.ID, d.namespace, status, reason, time.Since(revalidationStarted))
 			return invokeAgentOutput{
-				CandidateID: candidateID,
+				CandidateID: candidate.ID,
 				Status:      status,
+				Reason:      reason,
 				Message:     message,
 			}, nil
 		}
-	}
-	if !pool.current(generation, candidateID) {
-		adaptermetrics.ReportAutoDiscoveryInvocation(d.namespace, InvocationStatusCandidateExpired)
-		return invokeAgentOutput{
-			CandidateID: candidateID,
-			Status:      InvocationStatusCandidateExpired,
-			Message:     "candidate is no longer current, run discover_agents again",
-		}, nil
+		if !pool.current(search) {
+			return d.candidateExpired(candidate.ID), nil
+		}
+		admit = func() error {
+			if !pool.current(search) {
+				return errCandidateExpired
+			}
+			return nil
+		}
 	}
 	chain.HopCount++
 	started := time.Now()
-	result, err := d.invoker.Invoke(callCtx, AgentInvocationRequest{
+	request := AgentInvocationRequest{
 		Candidate: candidate,
 		Task:      task,
-		CallerKey: rootID,
+		CallerKey: pool.rootID,
 		Chain:     chain,
-	})
-	if err != nil {
-		if ctx.Err() != nil {
-			return invokeAgentOutput{}, ctx.Err()
+	}
+	var result *AgentInvocationResult
+	if invoker, ok := d.invoker.(*polarisAgentInvoker); ok {
+		result, err = invoker.invoke(callCtx, request, admit)
+	} else if err = callCtx.Err(); err == nil {
+		if err = admit(); err == nil {
+			result, err = d.invoker.Invoke(callCtx, request)
 		}
-		adaptermetrics.ReportAutoDiscoveryInvocation(d.namespace, InvocationStatusInvocationFailed)
-		log.Warnf("Polaris Agent auto discovery invocation failed: chain_id=%s namespace=%s service=%s elapsed=%s error=%v",
-			chain.ID, candidate.Namespace, candidate.Service, time.Since(started), err)
+	}
+	stage := "invocation"
+	if search == nil {
+		stage = "fallback"
+	}
+	elapsed := time.Since(started)
+	adaptermetrics.ReportAutoDiscoveryDuration(d.namespace, stage, elapsed)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return invokeAgentOutput{}, ctxErr
+	}
+	if ctxErr := callCtx.Err(); ctxErr != nil {
+		err = ctxErr
+	}
+	if err != nil {
+		if errors.Is(err, errCandidateExpired) {
+			return d.candidateExpired(candidate.ID), nil
+		}
+		status := InvocationStatusInvocationFailed
+		message := "remote Agent invocation failed"
+		httpCode := 0
+		var httpErr a2aHTTPStatusError
+		if errors.As(err, &httpErr) {
+			httpCode = int(httpErr)
+			if httpCode == 401 || httpCode == 403 {
+				status = InvocationStatusRequestRejected
+				message = "remote Agent endpoint rejected the request credentials"
+			}
+		}
+		adaptermetrics.ReportAutoDiscoveryInvocation(d.namespace, status)
+		log.Warnf("Polaris Agent auto discovery invocation failed: chain_id=%s namespace=%s service=%s status=%s http_code=%d elapsed=%s",
+			chain.ID, candidate.Namespace, candidate.Service, status, httpCode, elapsed)
 		return invokeAgentOutput{
-			CandidateID: candidateID,
-			Status:      InvocationStatusInvocationFailed,
-			Message:     "remote Agent invocation failed",
+			CandidateID: candidate.ID,
+			Status:      status,
+			Message:     message,
 		}, nil
 	}
 	if result == nil {
 		return invokeAgentOutput{}, errors.New("agent invoker returned an empty result")
 	}
-	if result.Status == InvocationStatusCompleted && candidate.Source == "catalog" {
-		adaptermetrics.ReportAutoDiscoveryHit(d.namespace)
+	if result.Status == InvocationStatusCompleted && search != nil {
+		search.hit.Do(func() { adaptermetrics.ReportAutoDiscoveryHit(d.namespace) })
 	}
 	adaptermetrics.ReportAutoDiscoveryInvocation(d.namespace, result.Status)
 	log.Infof("Polaris Agent auto discovery invocation: chain_id=%s namespace=%s service=%s status=%s elapsed=%s",
-		chain.ID, candidate.Namespace, candidate.Service, result.Status, time.Since(started))
+		chain.ID, candidate.Namespace, candidate.Service, result.Status, elapsed)
 	return invokeAgentOutput{
-		CandidateID: candidateID,
+		CandidateID: candidate.ID,
 		Status:      result.Status,
 		Text:        truncateRunes(result.Text, maxInvocationResultRunes),
-		TaskID:      result.TaskID,
+		TaskID:      truncateRunes(result.TaskID, maxCandidateNameRunes),
 	}, nil
 }
 
@@ -690,34 +937,17 @@ func (d *AutoDiscovery) DiscoverSubAgents(
 	if d.staticTargetMatched(ctx) {
 		return nil, errors.New("dynamic Agent discovery is disabled for a statically matched run")
 	}
-	query = strings.TrimSpace(query)
-	if query == "" {
-		return nil, errors.New("query must not be empty")
-	}
-	if utf8.RuneCountInString(query) > maxDiscoverQueryRunes {
-		return nil, fmt.Errorf("query exceeds %d characters", maxDiscoverQueryRunes)
-	}
-	resolvedTopK, err := resolveTopK(topK, d.config.MaxCandidates)
+	candidates, reason, fallback, err := d.search(ctx, query, topK)
 	if err != nil {
 		return nil, err
-	}
-	pool, rootID, err := d.poolForContext(ctx)
-	if err != nil {
-		return nil, err
-	}
-	generation := pool.begin()
-	started := time.Now()
-	candidates, reason, err := d.searchCandidates(ctx, query, resolvedTopK)
-	if err != nil {
-		return nil, err
-	}
-	if !pool.commit(generation, candidates) {
-		candidates = nil
-		reason = DiscoveryReasonSuperseded
 	}
 	result := &DiscoveredSubAgents{
 		Agents: make([]frameworkagent.Agent, 0, len(candidates)),
 		Reason: reason,
+	}
+	if fallback != nil {
+		result.FallbackReason = fallback.Reason
+		result.Fallback = &AgentInvocationResult{Status: fallback.Status, Text: fallback.Text, TaskID: fallback.TaskID}
 	}
 	for _, candidate := range candidates {
 		candidate := candidate
@@ -735,14 +965,6 @@ func (d *AutoDiscovery) DiscoverSubAgents(
 			},
 		))
 	}
-	outcome := reason
-	if outcome == "" {
-		outcome = "success"
-	}
-	adaptermetrics.ReportAutoDiscoverySearch(d.namespace, outcome)
-	log.Infof(
-		"Polaris Agent auto discovery sub-agent search: chain_id=%s namespace=%s outcome=%s matches=%d elapsed=%s",
-		rootID, d.namespace, outcome, len(result.Agents), time.Since(started))
 	return result, nil
 }
 
@@ -753,23 +975,26 @@ func (a *discoveredAgent) Run(
 		return nil, errors.New("discovered Agent is not configured")
 	}
 	if ctx == nil {
-		ctx = context.Background()
-	}
-	task := strings.TrimSpace(invocation.Message.Content)
-	if task == "" {
-		return nil, errors.New("discovered Agent invocation message must not be empty")
+		return nil, errors.New("discovered Agent requires a context")
 	}
 	runCtx := frameworkagent.NewInvocationContext(ctx, invocation)
-	pool, rootID, err := a.discovery.poolForContext(runCtx)
+	if a.discovery.staticTargetMatched(runCtx) {
+		return nil, errors.New("dynamic Agent discovery is disabled for a statically matched run")
+	}
+	task := strings.TrimSpace(invocation.Message.Content)
+	if err := validateInvocationTask(task); err != nil {
+		return nil, err
+	}
+	pool, err := a.discovery.poolForContext(runCtx)
 	if err != nil {
 		return nil, err
 	}
-	candidate, generation, ok := pool.lookup(a.candidateID)
+	candidate, search, ok := pool.lookup(a.candidateID)
 	if !ok {
 		return nil, errors.New("discovered Agent candidate is no longer current")
 	}
 	output, err := a.discovery.invokeCandidate(
-		runCtx, rootID, pool, generation, a.candidateID, candidate, task)
+		runCtx, runCtx, pool, search, candidate, task, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -806,45 +1031,41 @@ func (a *discoveredAgent) FindSubAgent(string) frameworkagent.Agent {
 	return nil
 }
 
-func (d *AutoDiscovery) poolForContext(ctx context.Context) (*candidatePool, string, error) {
+func (d *AutoDiscovery) poolForContext(ctx context.Context) (*candidatePool, error) {
+	if ctx == nil {
+		return nil, errDiscoveryContext
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	invocation, ok := frameworkagent.InvocationFromContext(ctx)
 	if !ok || invocation == nil {
-		return nil, "", errors.New("agent discovery requires a tRPC-Agent-Go invocation context")
+		return nil, errors.New("agent discovery requires a tRPC-Agent-Go invocation context")
 	}
-	rootID := rootInvocationID(invocation)
-	if rootID == "" {
-		return nil, "", errors.New("agent discovery invocation has no ID")
+	root := invocation
+	for parent := root.GetParentInvocation(); parent != nil; parent = root.GetParentInvocation() {
+		root = parent
+	}
+	if root.InvocationID == "" {
+		return nil, errors.New("agent discovery invocation has no ID")
+	}
+	// The coordinator initializes the opaque pool before the framework makes
+	// parallel views. Views preserve its pointer and transfers can read it
+	// from their parent. The caller's RuntimeState map is never modified.
+	if pool, ok := frameworkagent.GetStateValue[*candidatePool](root, d.stateKey); ok {
+		return pool, nil
 	}
 	autoDiscoveryStateMu.Lock()
 	defer autoDiscoveryStateMu.Unlock()
-	state := invocation.RunOptions.RuntimeState
-	if state == nil {
-		state = make(map[string]any)
-		invocation.RunOptions.RuntimeState = state
+	if pool, ok := frameworkagent.GetStateValue[*candidatePool](root, d.stateKey); ok {
+		return pool, nil
 	}
-	if existing, ok := state[d.stateKey].(*candidatePool); ok &&
-		existing != nil && existing.rootID == rootID {
-		return existing, rootID, nil
+	pool := &candidatePool{rootID: root.InvocationID}
+	if root.Message.Role == frameworkmodel.RoleUser {
+		pool.rootTask = root.Message.Content
 	}
-	pool := &candidatePool{rootID: rootID, candidates: make(map[string]AgentCandidate)}
-	state[d.stateKey] = pool
-	return pool, rootID, nil
-}
-
-func rootInvocationID(invocation *frameworkagent.Invocation) string {
-	seen := make(map[*frameworkagent.Invocation]struct{})
-	for invocation != nil {
-		if _, exists := seen[invocation]; exists {
-			return ""
-		}
-		seen[invocation] = struct{}{}
-		parent := invocation.GetParentInvocation()
-		if parent == nil {
-			return invocation.InvocationID
-		}
-		invocation = parent
-	}
-	return ""
+	root.SetState(d.stateKey, pool)
+	return pool, nil
 }
 
 func (d *AutoDiscovery) chainForContext(ctx context.Context, rootID string) (ChainContext, error) {
@@ -861,44 +1082,6 @@ func (d *AutoDiscovery) chainForContext(ctx context.Context, rootID string) (Cha
 	return chain, nil
 }
 
-func (d *AutoDiscovery) catalogRequestContext(ctx context.Context) (context.Context, error) {
-	if d.catalogContext != nil {
-		provided, err := d.catalogContext(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if provided == nil {
-			return nil, errors.New("catalog context provider returned a nil context")
-		}
-		return provided, nil
-	}
-	token := strings.TrimSpace(d.runtime.Config().PolarisToken)
-	if token == "" {
-		return ctx, nil
-	}
-	if outgoing, ok := metadata.FromOutgoingContext(ctx); ok &&
-		len(outgoing.Get("x-polaris-token")) > 0 {
-		return ctx, nil
-	}
-	return metadata.AppendToOutgoingContext(ctx, "x-polaris-token", token), nil
-}
-
-func (d *AutoDiscovery) boundedCatalogContext(
-	ctx context.Context,
-) (context.Context, context.CancelFunc, error) {
-	providerCtx, providerCancel := d.withRequestTimeout(ctx)
-	catalogCtx, err := d.catalogRequestContext(providerCtx)
-	if err != nil {
-		providerCancel()
-		return nil, nil, err
-	}
-	bounded, cancel := d.withRequestTimeout(catalogCtx)
-	return bounded, func() {
-		cancel()
-		providerCancel()
-	}, nil
-}
-
 func (d *AutoDiscovery) withRequestTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
 	timeout := d.runtime.Config().PolarisRequestTimeout
 	if timeout <= 0 {
@@ -911,8 +1094,8 @@ func (d *AutoDiscovery) rankCandidates(
 	services []AgentCatalogService, query string, topK int,
 ) []AgentCandidate {
 	type scoredCandidate struct {
-		candidate AgentCandidate
-		score     int
+		name  string
+		score int
 	}
 	seen := make(map[string]struct{}, len(services))
 	scored := make([]scoredCandidate, 0, len(services))
@@ -923,38 +1106,34 @@ func (d *AutoDiscovery) rankCandidates(
 			!validCandidateName(service.Name) {
 			continue
 		}
-		key := service.Namespace + "\x00" + service.Name
-		if _, exists := seen[key]; exists {
+		if _, exists := seen[service.Name]; exists {
 			continue
 		}
-		seen[key] = struct{}{}
+		seen[service.Name] = struct{}{}
 		score := features.score(service.Name)
 		if score == 0 {
 			continue
 		}
-		scored = append(scored, scoredCandidate{
-			candidate: AgentCandidate{
-				ID:        uuid.NewString(),
-				Namespace: service.Namespace,
-				Service:   service.Name,
-				Skills:    []AgentSkillSummary{},
-				Source:    "catalog",
-			},
-			score: score,
-		})
+		scored = append(scored, scoredCandidate{name: service.Name, score: score})
 	}
 	sort.SliceStable(scored, func(left, right int) bool {
 		if scored[left].score != scored[right].score {
 			return scored[left].score > scored[right].score
 		}
-		return scored[left].candidate.Service < scored[right].candidate.Service
+		return scored[left].name < scored[right].name
 	})
 	if len(scored) > topK {
 		scored = scored[:topK]
 	}
 	candidates := make([]AgentCandidate, 0, len(scored))
 	for _, item := range scored {
-		candidates = append(candidates, item.candidate)
+		candidates = append(candidates, AgentCandidate{
+			ID:        uuid.NewString(),
+			Namespace: d.namespace,
+			Service:   item.name,
+			Skills:    []AgentSkillSummary{},
+			Source:    "catalog",
+		})
 	}
 	return candidates
 }
@@ -966,7 +1145,6 @@ func (d *AutoDiscovery) newStaticCandidate(agent StaticAgent) (AgentCandidate, b
 		return AgentCandidate{}, false
 	}
 	return AgentCandidate{
-		ID:        uuid.NewString(),
 		Namespace: agent.Namespace,
 		Service:   agent.Service,
 		Skills:    []AgentSkillSummary{},
@@ -1070,6 +1248,15 @@ func (q candidateQuery) score(name string) int {
 }
 
 func catalogErrorReason(err error) string {
+	if errors.Is(err, errAgentDiscoveryUnsupported) || isAgentDiscoveryUnsupportedSDKError(err) {
+		return DiscoveryReasonUnsupported
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return DiscoveryReasonTimeout
+	}
+	if errors.Is(err, ErrClosed) || errors.Is(err, ErrNotPrepared) {
+		return DiscoveryReasonClosed
+	}
 	var sdkError model.SDKError
 	if !errors.As(err, &sdkError) {
 		return DiscoveryReasonUnavailable
@@ -1081,16 +1268,20 @@ func catalogErrorReason(err error) string {
 		return DiscoveryReasonInvalidCatalog
 	case model.ErrCodeRequestLimit:
 		return DiscoveryReasonRateLimited
+	case model.ErrCodeAPIInvalidArgument, model.ErrCodeInvalidRequest,
+		model.ErrCodeAPIInvalidConfig:
+		return DiscoveryReasonInvalidRequest
+	case model.ErrCodeInvalidStateError:
+		return DiscoveryReasonClosed
+	case model.ErrCodeAPITimeoutError, model.ErrorCodeRpcTimeout:
+		return DiscoveryReasonTimeout
 	default:
 		return DiscoveryReasonUnavailable
 	}
 }
 
 func canFallbackCatalogError(err error) bool {
-	if errors.Is(err, errAgentDiscoveryUnsupported) {
-		return true
-	}
-	if isAgentDiscoveryUnsupportedSDKError(err) {
+	if errors.Is(err, errAgentDiscoveryUnsupported) || isAgentDiscoveryUnsupportedSDKError(err) {
 		return true
 	}
 	var sdkError model.SDKError
@@ -1118,40 +1309,55 @@ func truncateRunes(value string, limit int) string {
 	return string(runes[:limit])
 }
 
-func (p *candidatePool) begin() uint64 {
+func (p *candidatePool) begin() *candidateSearch {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.generation++
-	p.candidates = make(map[string]AgentCandidate)
-	return p.generation
+	p.search = &candidateSearch{}
+	return p.search
 }
 
-func (p *candidatePool) commit(generation uint64, candidates []AgentCandidate) bool {
+func (p *candidatePool) commit(search *candidateSearch, candidates []AgentCandidate, credential catalogCredential) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if generation != p.generation {
+	if p.search != search {
 		return false
 	}
-	p.candidates = make(map[string]AgentCandidate, len(candidates))
+	search.candidates = make(map[string]AgentCandidate, len(candidates))
+	search.credential = credential
 	for _, candidate := range candidates {
-		p.candidates[candidate.ID] = candidate
+		search.candidates[candidate.ID] = candidate
 	}
 	return true
 }
 
-func (p *candidatePool) lookup(candidateID string) (AgentCandidate, uint64, bool) {
+func (p *candidatePool) lookup(candidateID string) (AgentCandidate, *candidateSearch, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	candidate, ok := p.candidates[candidateID]
-	return candidate, p.generation, ok
+	if p.search == nil {
+		return AgentCandidate{}, nil, false
+	}
+	candidate, ok := p.search.candidates[candidateID]
+	return candidate, p.search, ok
 }
 
-func (p *candidatePool) current(generation uint64, candidateID string) bool {
+func (p *candidatePool) current(search *candidateSearch) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.generation != generation {
+	return search == p.search
+}
+
+func (p *candidatePool) admitFallback(search *candidateSearch) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.search != search || p.fallbackAttempted {
 		return false
 	}
-	_, ok := p.candidates[candidateID]
-	return ok
+	p.fallbackAttempted = true
+	return true
+}
+
+func (p *candidatePool) canFallback(search *candidateSearch) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.search == search && !p.fallbackAttempted
 }
