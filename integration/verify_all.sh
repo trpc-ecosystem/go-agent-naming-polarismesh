@@ -76,6 +76,8 @@ export POLARIS_E2E_RUN_ID="${RUN_ID}"
 mkdir -p "${LOG_DIR}"
 LOG_DIR="$(cd "${LOG_DIR}" && pwd)"
 LOG_FILE="${LOG_DIR}/${RUN_ID}.log"
+RUN_DIR="${LOG_DIR}/${RUN_ID}"
+mkdir -p "${RUN_DIR}"
 
 cd "${ROOT_DIR}"
 
@@ -124,7 +126,21 @@ fi
 {
     status=0
     for binary in a2a.test mcp.test skill.test a2a-agentcard.test harness.test; do
-        "${BIN_DIR}/${binary}" "${test_args[@]}" || status=1
+        suite="${binary%.test}"
+        work_dir="${RUN_DIR}/${suite}"
+        process_root="${work_dir}/processes"
+        suite_log="${work_dir}/log/${suite}.log"
+        mkdir -p "${work_dir}/log" "${process_root}"
+        printf '[verify] suite=%s workdir=%s log=%s\n' "${suite}" "${work_dir}" "${suite_log}"
+        (
+            cd "${work_dir}" &&
+                POLARIS_E2E_PROCESS_ROOT="${process_root}" \
+                    "${BIN_DIR}/${binary}" "${test_args[@]}"
+        ) 2>&1 | tee "${suite_log}"
+        suite_status="${PIPESTATUS[0]}"
+        if ((suite_status != 0)); then
+            status=1
+        fi
     done
     exit "${status}"
 } 2>&1 | tee "${LOG_FILE}"

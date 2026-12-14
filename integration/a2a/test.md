@@ -112,6 +112,12 @@ Use `integration/verify_auto_discovery.sh` to build and run only this case
 with the real SDK catalog. The script also works from the cloud package and
 does not require Go when `a2a-auto-discovery.test` is present.
 
+The runner starts the test process in
+`integration/.logs/<run-id>-auto-discovery-run/`. Its stdout/stderr is written
+below `log/`, while Polaris SDK logs and persisted LocalCache data are written
+below `polaris/`. The aggregate runner log remains
+`integration/.logs/<run-id>-auto-discovery.log`.
+
 ### [case 2.1 search and invocation]
 
 Operation: search the exact billing service name, then invoke its opaque

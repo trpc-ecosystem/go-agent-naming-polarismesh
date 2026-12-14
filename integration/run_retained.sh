@@ -142,13 +142,16 @@ start_process() {
         return 0
     fi
     local ready="${log}.ready"
+    local work_dir="${RET_DIR}/${name}"
+    local process_root="${work_dir}/processes"
+    mkdir -p "${work_dir}/log" "${process_root}" "$(dirname "${log}")"
     local quoted_args=""
     local arg
     for arg in "$@"; do
         quoted_args="${quoted_args} $(printf '%q' "${arg}")"
     done
     local command
-    command="set -a; source '${ENV_FILE}'; set +a; export POLARIS_E2E_KEEP_READY_FILE='${ready}'; cd '${ROOT_DIR}'; $(printf '%q' "${executable}")${quoted_args} > '${log}' 2>&1 & child=\$!; trap 'kill -TERM \$child 2>/dev/null; wait \$child; exit 0' TERM INT HUP; wait \$child; exit 0"
+    command="set -a; source '${ENV_FILE}'; set +a; export POLARIS_E2E_KEEP_READY_FILE='${ready}'; export POLARIS_E2E_PROCESS_ROOT='${process_root}'; cd '${work_dir}'; $(printf '%q' "${executable}")${quoted_args} > '${log}' 2>&1 & child=\$!; trap 'kill -TERM \$child 2>/dev/null; wait \$child; exit 0' TERM INT HUP; wait \$child; exit 0"
     local label=""
     local pid=""
     if [[ "$(uname -s)" == "Darwin" ]] && command -v launchctl >/dev/null 2>&1; then
@@ -260,7 +263,7 @@ suite_package() {
 
 start() {
     local name="$1"
-    local log="${RET_DIR}/${name}.log"
+    local log="${RET_DIR}/${name}/log/${name}.log"
     shift
     if ! should_start "${name}"; then
         return 0
@@ -304,7 +307,7 @@ failures=0
 for record in ${STARTED[@]+"${STARTED[@]}"}; do
     name="${record%%|*}"
     pid="${record#*|}"
-    if ! wait_for_keep "${name}" "${pid}" "${RET_DIR}/${name}.log"; then
+    if ! wait_for_keep "${name}" "${pid}" "${RET_DIR}/${name}/log/${name}.log"; then
         failures=$((failures + 1))
     fi
 done

@@ -118,10 +118,13 @@ Set `POLARIS_CONSOLE_TOKEN` and `POLARIS_SERVICE_TOKEN` only when those APIs
 use different credentials. The runner logs `auth=disabled` or
 `auth=configured` without printing token values.
 
-The run writes `integration/.logs/<run-id>-auto-discovery.log`. A server that
-does not implement the type-filtered Agent directory fails explicitly with
-`ErrCodeAgentDiscoveryUnsupported`; the runner does not fall back to the raw
-catalog or a static Agent.
+The run writes the aggregate log to
+`integration/.logs/<run-id>-auto-discovery.log`. The test process runs in
+`integration/.logs/<run-id>-auto-discovery-run/`, with stdout/stderr in its
+`log/` directory and Polaris SDK logs plus persisted LocalCache data in its
+`polaris/` directory. A server that does not implement the type-filtered Agent
+directory fails explicitly with `ErrCodeAgentDiscoveryUnsupported`; the runner
+does not fall back to the raw catalog or a static Agent.
 
 Build without a server:
 
@@ -204,11 +207,20 @@ bash integration/cleanup.sh \
   --polaris-server "$POLARIS_SERVER"
 ```
 
-`verify_all.sh` writes `integration/.logs/<run-id>.log`.
-`verify_auto_discovery.sh` writes
-`integration/.logs/<run-id>-auto-discovery.log`.
-`run_retained.sh` writes `integration/.retained/<run-id>/`.
-`pack-logs.sh` collects both into
+`verify_all.sh` writes the aggregate log to
+`integration/.logs/<run-id>.log`. Each suite runs in
+`integration/.logs/<run-id>/<suite>/`, where `log/` contains that process's
+stdout/stderr and `polaris/` contains its SDK logs and persisted LocalCache
+data. Child processes use a unique directory below that suite's `processes/`
+directory, with their own `log/` and `polaris/` directories.
+
+`verify_auto_discovery.sh` writes the aggregate log to
+`integration/.logs/<run-id>-auto-discovery.log`. Its test process uses
+`integration/.logs/<run-id>-auto-discovery-run/` with the same `log/` and
+`polaris/` separation.
+
+`run_retained.sh` uses `integration/.retained/<run-id>/<suite>/` with the same
+per-process layout. `pack-logs.sh` collects all of these directories into
 `integration/dist/go-agent-naming-logs-<run-id>.tar.gz`, adds run metadata, and
 excludes retained token env files.
 
@@ -233,6 +245,9 @@ its checks succeed. The run ID and retained process manifest are stored below
 `integration/.retained/<run-id>/`. This command never performs cleanup.
 Re-running the same run ID and suite reuses an existing KEEP job and an
 already-published owned Skill; use a fresh run ID for an independent run.
+Each retained suite and child process keeps its own `log/` and `polaris/`
+directory below the run directory, so SDK logs and persisted cache files remain
+available to `pack-logs.sh` while the run is retained and after it is stopped.
 
 For cloud verification, prefer `run_retained.sh` over
 `verify_auto_discovery.sh --keep`. The retained runner survives SSH

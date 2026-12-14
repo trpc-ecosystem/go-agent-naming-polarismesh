@@ -110,9 +110,11 @@ bash integration/verify_auto_discovery.sh \
 `POLARIS_SERVICE_TOKEN`。运行器只记录 `auth=disabled` 或
 `auth=configured`，不会输出 token 值。
 
-运行日志写入 `integration/.logs/<run-id>-auto-discovery.log`。服务端未实现
-类型过滤 Agent 目录时会明确返回 `ErrCodeAgentDiscoveryUnsupported`，运行器
-不会回退到原始目录或静态 Agent。
+汇总日志写入 `integration/.logs/<run-id>-auto-discovery.log`。测试进程在
+`integration/.logs/<run-id>-auto-discovery-run/` 中运行，其中 `log/` 保存该
+进程的 stdout/stderr，`polaris/` 保存 Polaris SDK 日志和已持久化的 LocalCache
+数据。服务端未实现类型过滤 Agent 目录时会明确返回
+`ErrCodeAgentDiscoveryUnsupported`，运行器不会回退到原始目录或静态 Agent。
 
 没有服务端时只构建：
 
@@ -191,11 +193,17 @@ bash integration/cleanup.sh \
   --polaris-server "$POLARIS_SERVER"
 ```
 
-`verify_all.sh` 会将输出同时写入 `integration/.logs/<run-id>.log`；
-`verify_auto_discovery.sh` 写入
-`integration/.logs/<run-id>-auto-discovery.log`；
-`run_retained.sh` 使用 `integration/.retained/<run-id>/`；
-`pack-logs.sh` 汇总两者到
+`verify_all.sh` 将汇总输出写入 `integration/.logs/<run-id>.log`。每个 suite
+在 `integration/.logs/<run-id>/<suite>/` 中运行，其中 `log/` 保存该进程的
+stdout/stderr，`polaris/` 保存 SDK 日志和已持久化的 LocalCache 数据。子进程
+使用该 suite `processes/` 下的独立目录，并各自拥有 `log/` 和 `polaris/`。
+
+`verify_auto_discovery.sh` 将汇总日志写入
+`integration/.logs/<run-id>-auto-discovery.log`。测试进程使用
+`integration/.logs/<run-id>-auto-discovery-run/`，目录隔离方式相同。
+
+`run_retained.sh` 使用 `integration/.retained/<run-id>/<suite>/`，目录隔离
+方式相同。`pack-logs.sh` 将这些目录汇总到
 `integration/dist/go-agent-naming-logs-<run-id>.tar.gz`，附加运行元数据，
 并排除包含 token 的 retained env 文件。
 
@@ -218,6 +226,8 @@ POLARIS_SERVER=your-polaris-host \
 run ID 和进程 manifest 保存在 `integration/.retained/<run-id>/`。该命令不会
 自动清理。使用相同 run ID 和套件重跑时，会复用已有 KEEP job 和已发布且
 归属本轮的 Skill；独立运行应使用新的 run ID。
+每个 retained suite 和子进程都在 run 目录下拥有独立的 `log/` 与 `polaris/`，
+因此进程保留期间和停止后，`pack-logs.sh` 都能收集 SDK 日志和持久化缓存。
 
 云端验证优先使用 `run_retained.sh`，不要用
 `verify_auto_discovery.sh --keep`。retained 运行器在 SSH 断开后仍会保留进程，

@@ -21,6 +21,18 @@ Agent A and Agent B v1 use registration port `1`; Agent B v2 uses registration
 port `2`. AgentCard multi-protocol instances use registration port `1`. Business
 A2A ports are randomly allocated.
 
+## Process Directories
+
+`verify_all.sh` and `run_retained.sh` give the `a2a-agentcard.test` process its
+own suite directory. The process stdout/stderr is stored below `log/`, and its
+Polaris SDK logs and persisted LocalCache data are stored below `polaris/`.
+
+Every Provider or Client subprocess gets a unique directory below the suite's
+`processes/` directory. Each subprocess directory contains its own `log/` and
+`polaris/` directories, so provider and client SDK logs and cache files cannot
+overwrite one another. These directories remain under the run directory and
+are collected by `integration/pack-logs.sh`.
+
 ## Integration Call Relationships
 
 Agent A/B:

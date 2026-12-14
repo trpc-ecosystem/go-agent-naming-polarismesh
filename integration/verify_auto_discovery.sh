@@ -134,6 +134,13 @@ fi
 mkdir -p "${LOG_DIR}"
 LOG_DIR="$(cd "${LOG_DIR}" && pwd)"
 LOG_FILE="${LOG_DIR}/${RUN_ID}-auto-discovery.log"
+WORK_DIR="${LOG_DIR}/${RUN_ID}-auto-discovery-run"
+PROCESS_LOG_DIR="${WORK_DIR}/log"
+PROCESS_LOG_FILE="${PROCESS_LOG_DIR}/a2a-auto-discovery.log"
+mkdir -p "${WORK_DIR}" "${PROCESS_LOG_DIR}"
+WORK_DIR="$(cd "${WORK_DIR}" && pwd)"
+PROCESS_LOG_DIR="${WORK_DIR}/log"
+PROCESS_LOG_FILE="${PROCESS_LOG_DIR}/a2a-auto-discovery.log"
 
 export POLARIS_SERVER="${SERVER}"
 export POLARIS_GRPC_PORT="${GRPC_PORT}"
@@ -164,12 +171,14 @@ printf '[auto-discovery] server=%s grpc=%s http=%s namespace=%s run=%s\n' \
 printf '[auto-discovery] auth=%s\n' "${auth_mode}"
 printf '[auto-discovery] binary=%s\n' "${binary}"
 printf '[auto-discovery] log=%s\n' "${LOG_FILE}"
+printf '[auto-discovery] process_log=%s\n' "${PROCESS_LOG_FILE}"
+printf '[auto-discovery] workdir=%s\n' "${WORK_DIR}"
 if [[ "${KEEP}" == "true" ]]; then
     printf '[auto-discovery] KEEP enabled; stop with Ctrl+C or cleanup.sh --run-id=%s\n' \
         "${RUN_ID}"
 fi
 
-cd "${ROOT_DIR}"
+cd "${WORK_DIR}"
 set +e
 {
     printf 'started_at=%s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')"
@@ -177,7 +186,7 @@ set +e
         "${SERVER}" "${GRPC_PORT}" "${HTTP_PORT}" "${NAMESPACE}" "${RUN_ID}"
     printf 'auth=%s\n' "${auth_mode}"
     "${binary}" "${test_args[@]}"
-} 2>&1 | tee "${LOG_FILE}"
+} 2>&1 | tee "${LOG_FILE}" "${PROCESS_LOG_FILE}"
 status="${PIPESTATUS[0]}"
 set -e
 

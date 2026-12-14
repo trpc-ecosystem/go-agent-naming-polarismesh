@@ -123,7 +123,6 @@ func (c *Config) SDK(enableSkill bool, options ...func(polarisconfig.Configurati
 	cfg.GetGlobal().GetServerConnector().SetMessageTimeout(c.RequestTimeout)
 	cfg.GetGlobal().GetAdmin().SetPort(0)
 	cfg.GetGlobal().GetStatReporter().SetEnable(false)
-	cfg.GetConsumer().GetLocalCache().SetPersistEnable(false)
 	if c.Token != "" {
 		cfg.GetGlobal().GetServerConnector().SetToken(c.Token)
 	}
