@@ -91,4 +91,4 @@ require (
 	trpc.group/trpc/trpc-protocol/pb/go/trpc v1.0.0 // indirect
 )
 
-replace github.com/polarismesh/polaris-go => github.com/peerless1024/polaris-go v0.0.0-20261214031504-103aa0c3a89c
+replace github.com/polarismesh/polaris-go => github.com/peerless1024/polaris-go v0.0.0-20261214093527-1144259f34aa
