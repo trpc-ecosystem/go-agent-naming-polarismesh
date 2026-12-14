@@ -15,9 +15,11 @@ the validated AgentCard used for the A2A call.
 ## Build
 
 The real Polaris catalog integration is behind the
-`polaris_agent_discovery` build tag so this branch remains buildable with the
-released `polaris-go v1.8.0` API. Use a `polaris-go` version that exposes
-`NewAgentDiscoveryAPIByContext` and `model.WithAgentDiscoveryToken`.
+`polaris_agent_discovery` build tag. For verification, `go.mod` pins
+`github.com/peerless1024/polaris-go@v0.0.0-20261214031504-103aa0c3a89c`, the
+current `peerless1024/feat/list-agents` revision that exposes
+`NewAgentDiscoveryAPIByContext` and `model.WithAgentDiscoveryToken`. No local
+`go.work` is required.
 
 Run the two providers in separate terminals. Set `POLARIS_SERVER` to the
 Polaris host and use a provider address reachable by the coordinator.

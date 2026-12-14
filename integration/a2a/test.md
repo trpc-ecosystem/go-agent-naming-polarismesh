@@ -103,9 +103,10 @@ AI_AGENT providers in the same run and drives the adapter tools directly.
 
 The default `integration` build uses a test-local raw gRPC catalog. Building
 with `integration,polaris_agent_discovery` uses the adapter's real
-`polaris-go` catalog API instead. The target server must honor
-`SERVICES + SERVICE_TYPE_AI_AGENT`; an older server that returns microservice
-entries is classified as unsupported and the case fails without falling back.
+`polaris-go` catalog API from the fork revision pinned in `go.mod`. The target
+server must honor `SERVICES + SERVICE_TYPE_AI_AGENT`; an older server that
+returns microservice entries is classified as unsupported and the case fails
+without falling back.
 
 ### [case 2.1 search and invocation]
 

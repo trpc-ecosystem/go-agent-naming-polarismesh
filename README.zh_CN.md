@@ -259,10 +259,13 @@ coordinator := llmagent.New(
 候选描述、Skills 和 `agentCardUrl` 保持为空。选中实例提供本次调用使用的
 已校验 AgentCard。
 
-真实 Polaris 目录适配放在 `polaris_agent_discovery` 构建标签后，因此当前
-分支仍可用 `polaris-go v1.8.0` 构建。启用该标签时，需要使用暴露
-`NewAgentDiscoveryAPIByContext` 的 `polaris-go` 版本。目录查询可通过
-`WithCatalogToken` 在运行 Context 上设置调用凭证，也可以在
+真实 Polaris 目录适配放在 `polaris_agent_discovery` 构建标签后。验证期间，
+`go.mod` 将 `polaris-go` 模块固定到
+`github.com/peerless1024/polaris-go@v0.0.0-20261214031504-103aa0c3a89c`，即
+当前 `peerless1024/feat/list-agents` 提交。该版本暴露
+`NewAgentDiscoveryAPIByContext` 和 `model.WithAgentDiscoveryToken`，无需本机
+`go.work`。正式发布前需将该 fork 固定版本替换为已发布的 SDK 版本。目录查询
+可通过 `WithCatalogToken` 在运行 Context 上设置调用凭证，也可以在
 `WithCatalogContext` 回调中设置。现有 `ConsumerAPI.GetInstances`
 没有 Context。调用方凭证需要 `naming.ContextInstanceLister` 通过
 `CatalogTokenFromContext` 获取并使用本次凭证。默认 lister 使用 SDKContext

@@ -61,8 +61,9 @@ go run ./examples/mcp/client
 ./examples/a2a-agentcard/verify.sh --polaris-server "$POLARIS_SERVER"
 ```
 
-动态发现协调者需要 `polaris_agent_discovery` 构建标签，以及暴露
-`NewAgentDiscoveryAPIByContext` 的 `polaris-go` 版本：
+动态发现协调者需要 `polaris_agent_discovery` 构建标签。模块已在 `go.mod`
+中固定经过验证的 `peerless1024/feat/list-agents` SDK 提交，无需本机
+`go.work`：
 
 ```bash
 go run -tags=polaris_agent_discovery ./examples/a2a-auto-discovery/coordinator

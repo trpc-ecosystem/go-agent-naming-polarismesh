@@ -98,9 +98,9 @@ AI_AGENT Provider，并直接驱动适配层工具。
 
 默认 `integration` 构建使用测试内的原始 gRPC 目录。使用
 `integration,polaris_agent_discovery` 构建时，改为使用适配层真实的
-`polaris-go` 目录 API。目标服务端必须支持
-`SERVICES + SERVICE_TYPE_AI_AGENT`；返回微服务条目的旧服务端会被识别为
-不支持，用例不会通过回退掩盖该能力缺失。
+`polaris-go` 目录 API，依赖版本由 `go.mod` 中的 fork 固定提交提供。目标
+服务端必须支持 `SERVICES + SERVICE_TYPE_AI_AGENT`；返回微服务条目的旧服务端
+会被识别为不支持，用例不会通过回退掩盖该能力缺失。
 
 ### [用例 2.1 搜索与调用]
 

@@ -288,11 +288,14 @@ publishing contract supplies them. The selected instance provides the
 validated AgentCard used for the call.
 
 The real Polaris catalog adapter is behind the `polaris_agent_discovery` build
-tag so this branch still builds with `polaris-go v1.8.0`. Build the tag with a
-`polaris-go` version that exposes `NewAgentDiscoveryAPIByContext`. Catalog
-queries accept per-call credentials through `WithCatalogToken` on the run
-context or in a `WithCatalogContext` provider. The current
-`ConsumerAPI.GetInstances` API has no context, so per-caller instance
+tag. For verification, `go.mod` pins the `polaris-go` module to
+`github.com/peerless1024/polaris-go@v0.0.0-20261214031504-103aa0c3a89c`, the
+current `peerless1024/feat/list-agents` revision that exposes
+`NewAgentDiscoveryAPIByContext` and `model.WithAgentDiscoveryToken`. No local
+`go.work` is required. Replace this fork pin with a released SDK version
+before release. Catalog queries accept per-call credentials through
+`WithCatalogToken` on the run context or in a `WithCatalogContext` provider.
+The current `ConsumerAPI.GetInstances` API has no context, so per-caller instance
 credentials require a `naming.ContextInstanceLister`; the default lister uses
 the SDKContext token. A context-aware lister reads the effective token with
 `CatalogTokenFromContext`. A server
