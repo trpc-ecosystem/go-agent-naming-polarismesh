@@ -149,6 +149,7 @@ export POLARIS_E2E_NAMESPACE="${NAMESPACE}"
 export POLARIS_E2E_RUN_ID="${RUN_ID}"
 export POLARIS_E2E_TIMEOUT="${REQUEST_TIMEOUT}"
 export POLARIS_E2E_BIN_DIR="${BIN_DIR}"
+export POLARIS_E2E_CASE_ROOT="${WORK_DIR}"
 auth_mode="disabled"
 if [[ -n "${POLARIS_TOKEN:-}${POLARIS_CONSOLE_TOKEN:-}${POLARIS_SERVICE_TOKEN:-}" ]]; then
     auth_mode="configured"

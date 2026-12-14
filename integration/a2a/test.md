@@ -114,8 +114,8 @@ does not require Go when `a2a-auto-discovery.test` is present.
 
 The runner starts the test process in
 `integration/.logs/<run-id>-auto-discovery-run/`. Its stdout/stderr is written
-below `log/`, while Polaris SDK logs and persisted LocalCache data are written
-below `polaris/`. The aggregate runner log remains
+below `log/` together with the Polaris SDK logs, while persisted LocalCache
+data is written below `polaris/`. The aggregate runner log remains
 `integration/.logs/<run-id>-auto-discovery.log`.
 
 ### [case 2.1 search and invocation]

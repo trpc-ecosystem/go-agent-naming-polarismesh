@@ -62,6 +62,7 @@ func TestPrebuiltAgentCardExamples(t *testing.T) {
 func TestExampleProcessDirUsesConfiguredRoot(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("POLARIS_E2E_PROCESS_ROOT", root)
+	t.Setenv("POLARIS_E2E_CASE_ROOT", filepath.Join(root, "parent-case"))
 
 	first := exampleProcessDir(t, "provider")
 	second := exampleProcessDir(t, "provider")
@@ -82,6 +83,19 @@ func TestExampleProcessDirUsesConfiguredRoot(t *testing.T) {
 		}
 		if !info.IsDir() {
 			t.Fatalf("process log path is not a directory: %s", info.Name())
+		}
+		matches := 0
+		for _, item := range exampleProcessEnv(processDir) {
+			if !strings.HasPrefix(item, "POLARIS_E2E_CASE_ROOT=") {
+				continue
+			}
+			matches++
+			if item != "POLARIS_E2E_CASE_ROOT="+processDir {
+				t.Fatalf("process case root = %q, want %q", item, processDir)
+			}
+		}
+		if matches != 1 {
+			t.Fatalf("process case root entries = %d, want 1", matches)
 		}
 	}
 }
@@ -370,7 +384,7 @@ func runClient(
 
 	command := exec.CommandContext(ctx, binary, args...)
 	command.Dir = processDir
-	command.Env = os.Environ()
+	command.Env = exampleProcessEnv(processDir)
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	command.Stdout = io.MultiWriter(&stdout, logFile)
@@ -516,6 +530,19 @@ func exampleProcessDir(t *testing.T, name string) string {
 	return processDir
 }
 
+func exampleProcessEnv(processDir string) []string {
+	const caseRootPrefix = "POLARIS_E2E_CASE_ROOT="
+	environment := os.Environ()
+	result := make([]string, 0, len(environment)+1)
+	for _, item := range environment {
+		if strings.HasPrefix(item, caseRootPrefix) {
+			continue
+		}
+		result = append(result, item)
+	}
+	return append(result, caseRootPrefix+processDir)
+}
+
 type exampleProcess struct {
 	name   string
 	cmd    *exec.Cmd
@@ -534,7 +561,7 @@ func startExampleProcess(t *testing.T, name, binary string, args ...string) *exa
 	}
 	command := exec.Command(binary, args...)
 	command.Dir = processDir
-	command.Env = os.Environ()
+	command.Env = exampleProcessEnv(processDir)
 	command.Stdout = logFile
 	command.Stderr = logFile
 	if err := command.Start(); err != nil {

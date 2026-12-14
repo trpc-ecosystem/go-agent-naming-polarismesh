@@ -151,7 +151,7 @@ start_process() {
         quoted_args="${quoted_args} $(printf '%q' "${arg}")"
     done
     local command
-    command="set -a; source '${ENV_FILE}'; set +a; export POLARIS_E2E_KEEP_READY_FILE='${ready}'; export POLARIS_E2E_PROCESS_ROOT='${process_root}'; cd '${work_dir}'; $(printf '%q' "${executable}")${quoted_args} > '${log}' 2>&1 & child=\$!; trap 'kill -TERM \$child 2>/dev/null; wait \$child; exit 0' TERM INT HUP; wait \$child; exit 0"
+    command="set -a; source '${ENV_FILE}'; set +a; export POLARIS_E2E_KEEP_READY_FILE='${ready}'; export POLARIS_E2E_PROCESS_ROOT='${process_root}'; export POLARIS_E2E_CASE_ROOT='${work_dir}'; cd '${work_dir}'; $(printf '%q' "${executable}")${quoted_args} > '${log}' 2>&1 & child=\$!; trap 'kill -TERM \$child 2>/dev/null; wait \$child; exit 0' TERM INT HUP; wait \$child; exit 0"
     local label=""
     local pid=""
     if [[ "$(uname -s)" == "Darwin" ]] && command -v launchctl >/dev/null 2>&1; then

@@ -23,11 +23,13 @@ A2A ports are randomly allocated.
 
 ## Process Directories
 
-`verify_all.sh` and `run_retained.sh` give the `a2a-agentcard.test` process its
-own suite directory. The process stdout/stderr is stored below `log/`, and its
-Polaris SDK logs and persisted LocalCache data are stored below `polaris/`.
+`verify_all.sh` gives each `a2a-agentcard.test` case its own directory and
+starts one process for each top-level test and each independent AgentCard
+subtest. `run_retained.sh` gives each retained process its own directory. The
+process stdout/stderr is stored below `log/` together with its Polaris SDK
+logs, and its persisted LocalCache data is stored below `polaris/`.
 
-Every Provider or Client subprocess gets a unique directory below the suite's
+Every Provider or Client subprocess gets a unique directory below the case's
 `processes/` directory. Each subprocess directory contains its own `log/` and
 `polaris/` directories, so provider and client SDK logs and cache files cannot
 overwrite one another. These directories remain under the run directory and

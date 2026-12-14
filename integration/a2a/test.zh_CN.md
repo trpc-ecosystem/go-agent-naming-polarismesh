@@ -107,8 +107,8 @@ AI_AGENT Provider，并直接驱动适配层工具。
 `a2a-auto-discovery.test` 时不需要 Go。
 
 运行器在 `integration/.logs/<run-id>-auto-discovery-run/` 中启动测试进程。
-该进程的 stdout/stderr 写入 `log/`，Polaris SDK 日志和已持久化的 LocalCache
-数据写入 `polaris/`。运行器汇总日志仍写入
+该进程的 stdout/stderr 和 Polaris SDK 日志写入 `log/`，已持久化的
+LocalCache 数据写入 `polaris/`。运行器汇总日志仍写入
 `integration/.logs/<run-id>-auto-discovery.log`。
 
 ### [用例 2.1 搜索与调用]

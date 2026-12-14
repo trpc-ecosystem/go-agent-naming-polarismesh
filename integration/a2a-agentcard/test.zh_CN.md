@@ -22,11 +22,12 @@ registration port `2`；AgentCard 多协议场景使用 registration port `1`。
 
 ## 进程目录
 
-`verify_all.sh` 和 `run_retained.sh` 为 `a2a-agentcard.test` 进程分配独立的
-suite 目录。该进程的 stdout/stderr 保存在 `log/`，Polaris SDK 日志和已持久化
-的 LocalCache 数据保存在 `polaris/`。
+`verify_all.sh` 为每个 `a2a-agentcard.test` case 分配独立目录，并为每个顶层
+测试和每个相互独立的 AgentCard 子测试启动单独进程。`run_retained.sh` 为每个
+retained 进程分配独立目录。该进程的 stdout/stderr 和 Polaris SDK 日志保存在
+`log/`，已持久化的 LocalCache 数据保存在 `polaris/`。
 
-每个 Provider 或 Client 子进程都在该 suite 的 `processes/` 下使用独立目录。
+每个 Provider 或 Client 子进程都在该 case 的 `processes/` 下使用独立目录。
 每个子进程目录都包含自己的 `log/` 和 `polaris/`，因此 Provider 与 Client 的
 SDK 日志和缓存文件不会相互覆盖。这些目录保留在 run 目录下，并由
 `integration/pack-logs.sh` 收集。

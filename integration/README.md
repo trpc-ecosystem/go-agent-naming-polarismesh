@@ -87,6 +87,11 @@ POLARIS_SERVER=your-polaris-host \
   -test.count=1 -test.v -test.timeout=10m
 ```
 
+Running a test binary directly uses a temporary per-case runtime directory, so
+its SDK logs and cache are removed with the test. Use `verify_all.sh` or
+`run_retained.sh` when the per-case `log/` and `polaris/` directories must be
+retained or packaged.
+
 ### Real Agent Discovery
 
 `a2a.test` uses a test-local raw gRPC catalog so the existing A2A suite can
@@ -120,8 +125,8 @@ use different credentials. The runner logs `auth=disabled` or
 
 The run writes the aggregate log to
 `integration/.logs/<run-id>-auto-discovery.log`. The test process runs in
-`integration/.logs/<run-id>-auto-discovery-run/`, with stdout/stderr in its
-`log/` directory and Polaris SDK logs plus persisted LocalCache data in its
+`integration/.logs/<run-id>-auto-discovery-run/`, with stdout/stderr and
+Polaris SDK logs in its `log/` directory and persisted LocalCache data in its
 `polaris/` directory. A server that does not implement the type-filtered Agent
 directory fails explicitly with `ErrCodeAgentDiscoveryUnsupported`; the runner
 does not fall back to the raw catalog or a static Agent.
@@ -208,11 +213,13 @@ bash integration/cleanup.sh \
 ```
 
 `verify_all.sh` writes the aggregate log to
-`integration/.logs/<run-id>.log`. Each suite runs in
-`integration/.logs/<run-id>/<suite>/`, where `log/` contains that process's
-stdout/stderr and `polaris/` contains its SDK logs and persisted LocalCache
-data. Child processes use a unique directory below that suite's `processes/`
-directory, with their own `log/` and `polaris/` directories.
+`integration/.logs/<run-id>.log`. It lists the tests in each prebuilt suite and
+starts one process per case. Each case runs in
+`integration/.logs/<run-id>/<suite>/<case>/`, where `log/` contains that
+process's stdout/stderr and Polaris SDK logs, while `polaris/` contains its
+persisted LocalCache data. Independent AgentCard subtests also get separate
+case directories. Child processes use a unique directory below that case's
+`processes/` directory, with their own `log/` and `polaris/` directories.
 
 `verify_auto_discovery.sh` writes the aggregate log to
 `integration/.logs/<run-id>-auto-discovery.log`. Its test process uses
@@ -220,7 +227,8 @@ directory, with their own `log/` and `polaris/` directories.
 `polaris/` separation.
 
 `run_retained.sh` uses `integration/.retained/<run-id>/<suite>/` with the same
-per-process layout. `pack-logs.sh` collects all of these directories into
+per-process layout. Independent AgentCard multi-protocol subtests use separate
+retained processes. `pack-logs.sh` collects all of these directories into
 `integration/dist/go-agent-naming-logs-<run-id>.tar.gz`, adds run metadata, and
 excludes retained token env files.
 

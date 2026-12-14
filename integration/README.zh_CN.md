@@ -80,6 +80,10 @@ POLARIS_SERVER=your-polaris-host \
   -test.count=1 -test.v -test.timeout=10m
 ```
 
+直接运行测试二进制时，每个 case 使用临时运行目录，测试结束后 SDK 日志和缓存
+会随目录删除。需要保留或打包每个 case 的 `log/` 和 `polaris/` 时，使用
+`verify_all.sh` 或 `run_retained.sh`。
+
 ### 真实 Agent 自动搜索
 
 `a2a.test` 使用测试内的原始 gRPC 目录，使既有 A2A 套件可以独立验证服务端
@@ -112,8 +116,8 @@ bash integration/verify_auto_discovery.sh \
 
 汇总日志写入 `integration/.logs/<run-id>-auto-discovery.log`。测试进程在
 `integration/.logs/<run-id>-auto-discovery-run/` 中运行，其中 `log/` 保存该
-进程的 stdout/stderr，`polaris/` 保存 Polaris SDK 日志和已持久化的 LocalCache
-数据。服务端未实现类型过滤 Agent 目录时会明确返回
+进程的 stdout/stderr 和 Polaris SDK 日志，`polaris/` 保存已持久化的
+LocalCache 数据。服务端未实现类型过滤 Agent 目录时会明确返回
 `ErrCodeAgentDiscoveryUnsupported`，运行器不会回退到原始目录或静态 Agent。
 
 没有服务端时只构建：
@@ -194,16 +198,19 @@ bash integration/cleanup.sh \
 ```
 
 `verify_all.sh` 将汇总输出写入 `integration/.logs/<run-id>.log`。每个 suite
-在 `integration/.logs/<run-id>/<suite>/` 中运行，其中 `log/` 保存该进程的
-stdout/stderr，`polaris/` 保存 SDK 日志和已持久化的 LocalCache 数据。子进程
-使用该 suite `processes/` 下的独立目录，并各自拥有 `log/` 和 `polaris/`。
+会先列出预编译二进制中的测试，再为每个用例启动独立进程。每个用例在
+`integration/.logs/<run-id>/<suite>/<case>/` 中运行，其中 `log/` 保存该进程的
+stdout/stderr 和 Polaris SDK 日志，`polaris/` 保存已持久化的 LocalCache 数据。
+相互独立的 AgentCard 子测试也使用单独的 case 目录。子进程使用该 case
+`processes/` 下的独立目录，并各自拥有 `log/` 和 `polaris/`。
 
 `verify_auto_discovery.sh` 将汇总日志写入
 `integration/.logs/<run-id>-auto-discovery.log`。测试进程使用
 `integration/.logs/<run-id>-auto-discovery-run/`，目录隔离方式相同。
 
 `run_retained.sh` 使用 `integration/.retained/<run-id>/<suite>/`，目录隔离
-方式相同。`pack-logs.sh` 将这些目录汇总到
+方式相同。相互独立的 AgentCard 多协议子测试使用单独的 retained 进程。
+`pack-logs.sh` 将这些目录汇总到
 `integration/dist/go-agent-naming-logs-<run-id>.tar.gz`，附加运行元数据，
 并排除包含 token 的 retained env 文件。
 
