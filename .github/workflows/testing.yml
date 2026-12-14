@@ -71,6 +71,9 @@ jobs:
             -tags=integration,polaris_agent_discovery \
             ./integration/a2a/...
 
+      - name: Build cloud integration package
+        run: make -C integration package TARGET=linux/amd64
+
       - name: Validate example and integration scripts
         run: |
           while IFS= read -r script; do

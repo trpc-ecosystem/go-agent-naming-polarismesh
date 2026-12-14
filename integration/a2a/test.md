@@ -108,6 +108,10 @@ server must honor `SERVICES + SERVICE_TYPE_AI_AGENT`; an older server that
 returns microservice entries is classified as unsupported and the case fails
 without falling back.
 
+Use `integration/verify_auto_discovery.sh` to build and run only this case
+with the real SDK catalog. The script also works from the cloud package and
+does not require Go when `a2a-auto-discovery.test` is present.
+
 ### [case 2.1 search and invocation]
 
 Operation: search the exact billing service name, then invoke its opaque
@@ -158,4 +162,9 @@ make -C integration build
 POLARIS_SERVER=your-polaris-host \
   "integration/bin/$(go env GOOS)-$(go env GOARCH)/a2a.test" \
   -test.count=1 -test.v -test.timeout=10m
+
+# Real polaris-go AgentDiscoveryAPI:
+bash integration/verify_auto_discovery.sh \
+  --server=your-polaris-host \
+  --run-id=local-auto-discovery-01
 ```

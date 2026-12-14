@@ -102,6 +102,10 @@ AI_AGENT Provider，并直接驱动适配层工具。
 服务端必须支持 `SERVICES + SERVICE_TYPE_AI_AGENT`；返回微服务条目的旧服务端
 会被识别为不支持，用例不会通过回退掩盖该能力缺失。
 
+使用 `integration/verify_auto_discovery.sh` 可以只构建并运行这个真实 SDK
+目录用例。该脚本同样适用于云端压缩包；包内存在
+`a2a-auto-discovery.test` 时不需要 Go。
+
 ### [用例 2.1 搜索与调用]
 
 操作：按完整服务名搜索 billing 服务，再用不透明候选 ID 发送 `hello`。
@@ -148,4 +152,9 @@ make -C integration build
 POLARIS_SERVER=your-polaris-host \
   "integration/bin/$(go env GOOS)-$(go env GOARCH)/a2a.test" \
   -test.count=1 -test.v -test.timeout=10m
+
+# 真实 polaris-go AgentDiscoveryAPI：
+bash integration/verify_auto_discovery.sh \
+  --server=your-polaris-host \
+  --run-id=local-auto-discovery-01
 ```
