@@ -204,6 +204,11 @@ stdout/stderr 和 Polaris SDK 日志，`polaris/` 保存已持久化的 LocalCac
 相互独立的 AgentCard 子测试也使用单独的 case 目录。子进程使用该 case
 `processes/` 下的独立目录，并各自拥有 `log/` 和 `polaris/`。
 
+汇总验证会将 `TestA2AAutoDiscoverySearchInvalidationAndInvocation` 路由到
+`a2a-auto-discovery.test`。该二进制使用 `integration,polaris_agent_discovery`
+构建并调用真实 `polaris-go` `AgentDiscoveryAPI`。`a2a.test` 会跳过同一用例，
+因此 raw gRPC 目录版本和 SDK-backed 版本不会重复运行。
+
 `verify_auto_discovery.sh` 将汇总日志写入
 `integration/.logs/<run-id>-auto-discovery.log`。测试进程使用
 `integration/.logs/<run-id>-auto-discovery-run/`，目录隔离方式相同。

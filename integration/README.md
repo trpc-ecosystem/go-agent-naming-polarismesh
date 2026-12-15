@@ -221,6 +221,13 @@ persisted LocalCache data. Independent AgentCard subtests also get separate
 case directories. Child processes use a unique directory below that case's
 `processes/` directory, with their own `log/` and `polaris/` directories.
 
+Aggregate verification routes
+`TestA2AAutoDiscoverySearchInvalidationAndInvocation` to
+`a2a-auto-discovery.test`, which is built with
+`integration,polaris_agent_discovery` and uses the real
+`polaris-go` `AgentDiscoveryAPI`. The same case is skipped in `a2a.test`, so
+the raw gRPC catalog variant and the SDK-backed variant are not both run.
+
 `verify_auto_discovery.sh` writes the aggregate log to
 `integration/.logs/<run-id>-auto-discovery.log`. Its test process uses
 `integration/.logs/<run-id>-auto-discovery-run/` with the same `log/` and

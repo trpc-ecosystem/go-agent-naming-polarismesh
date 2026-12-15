@@ -106,6 +106,10 @@ AI_AGENT Provider，并直接驱动适配层工具。
 目录用例。该脚本同样适用于云端压缩包；包内存在
 `a2a-auto-discovery.test` 时不需要 Go。
 
+`integration/verify_all.sh` 也会从 `a2a-auto-discovery.test` 运行该用例，
+并在 `a2a.test` 中跳过同一用例。因此汇总真实服务验证会执行 SDK-backed
+目录，同时不会重复运行 raw gRPC 目录版本。
+
 运行器在 `integration/.logs/<run-id>-auto-discovery-run/` 中启动测试进程。
 该进程的 stdout/stderr 和 Polaris SDK 日志写入 `log/`，已持久化的
 LocalCache 数据写入 `polaris/`。运行器汇总日志仍写入

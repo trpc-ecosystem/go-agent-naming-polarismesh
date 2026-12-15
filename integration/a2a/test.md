@@ -112,6 +112,11 @@ Use `integration/verify_auto_discovery.sh` to build and run only this case
 with the real SDK catalog. The script also works from the cloud package and
 does not require Go when `a2a-auto-discovery.test` is present.
 
+`integration/verify_all.sh` also runs this case from
+`a2a-auto-discovery.test`. It skips the same case in `a2a.test`, so aggregate
+real-service verification exercises the SDK-backed catalog without running the
+raw gRPC catalog variant twice.
+
 The runner starts the test process in
 `integration/.logs/<run-id>-auto-discovery-run/`. Its stdout/stderr is written
 below `log/` together with the Polaris SDK logs, while persisted LocalCache
