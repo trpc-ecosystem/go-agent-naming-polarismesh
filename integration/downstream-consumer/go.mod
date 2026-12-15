@@ -28,7 +28,7 @@ require (
 	github.com/natefinch/lumberjack v2.0.0+incompatible // indirect
 	github.com/pierrec/lz4/v4 v4.1.21 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
-	github.com/polarismesh/polaris-go v1.8.0 // indirect
+	github.com/polarismesh/polaris-go v1.8.1-0.20261215031719-bc8739afa7df // indirect
 	github.com/polarismesh/specification v1.9.0-RC1 // indirect
 	github.com/prometheus/client_golang v1.17.0 // indirect
 	github.com/prometheus/client_model v0.4.1-0.20230718164431-9a2bf3000d16 // indirect
@@ -68,5 +68,3 @@ require (
 )
 
 replace trpc.group/trpc-go/trpc-agent-naming-polarismesh => ../..
-
-replace github.com/polarismesh/polaris-go => github.com/peerless1024/polaris-go v0.0.0-20261214093527-1144259f34aa

@@ -5,7 +5,7 @@ go 1.21
 require (
 	github.com/google/uuid v1.6.0
 	github.com/mohae/deepcopy v0.0.0-20170929034955-c48cc78d4826
-	github.com/polarismesh/polaris-go v1.8.0
+	github.com/polarismesh/polaris-go v1.8.1-0.20261215031719-bc8739afa7df
 	github.com/polarismesh/specification v1.9.0-RC1
 	github.com/stretchr/testify v1.12.1
 	google.golang.org/protobuf v1.36.5
@@ -90,5 +90,3 @@ require (
 	trpc.group/trpc-go/trpc-a2a-go v0.2.6-0.20260721084546-18c8244d0acb // indirect
 	trpc.group/trpc/trpc-protocol/pb/go/trpc v1.0.0 // indirect
 )
-
-replace github.com/polarismesh/polaris-go => github.com/peerless1024/polaris-go v0.0.0-20261214093527-1144259f34aa
