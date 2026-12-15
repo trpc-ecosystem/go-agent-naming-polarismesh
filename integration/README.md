@@ -199,7 +199,7 @@ After cloud-side unpacking, use the existing entrypoints:
 unzip go-agent-naming-integration-linux-amd64-bin-20261222-114300.zip  # use your build timestamp
 cd go-agent-naming-integration
 export POLARIS_SERVER=your-polaris-host
-bash integration/verify_all.sh --run-id cloud-verify-01
+bash integration/verify_all.sh --run-id=cloud-verify-01
 
 # Real polaris-go AgentDiscoveryAPI validation:
 bash integration/verify_auto_discovery.sh \

@@ -184,7 +184,7 @@ make -C integration package TARGET=linux/amd64
 unzip go-agent-naming-integration-linux-amd64-bin-20261222-114300.zip  # 换成实际构建时间戳
 cd go-agent-naming-integration
 export POLARIS_SERVER=your-polaris-host
-bash integration/verify_all.sh --run-id cloud-verify-01
+bash integration/verify_all.sh --run-id=cloud-verify-01
 
 # 验证真实 polaris-go AgentDiscoveryAPI：
 bash integration/verify_auto_discovery.sh \
