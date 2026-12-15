@@ -153,6 +153,60 @@ func TestAutoDiscoveryRunnerTransfersToDiscoveredSubAgent(t *testing.T) {
 	require.Equal(t, 1, invoker.Requests()[0].Chain.HopCount)
 }
 
+func TestAutoDiscoveryRunnerPreservesConfiguredSubAgents(t *testing.T) {
+	tests := []struct {
+		name     string
+		services []AgentCatalogService
+	}{
+		{name: "empty catalog"},
+		{
+			name: "non-empty catalog",
+			services: []AgentCatalogService{
+				catalogService("customer-agent"),
+				catalogService("static-agent"),
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			rt := newAutoDiscoveryRuntime(t, &fakeAgentCatalog{
+				response: catalogResponse(test.services...),
+			}, nil)
+			discovery, err := rt.NewAutoDiscovery(WithAutoDiscoveryInvoker(&fakeAgentInvoker{}))
+			require.NoError(t, err)
+			model := &discoveryTestModel{respond: func(*frameworkmodel.Request) frameworkmodel.Message {
+				return frameworkmodel.NewAssistantMessage("done")
+			}}
+			staticAgent := llmagent.New("static-agent")
+			var coordinator *llmagent.LLMAgent
+			agentRunner := runner.NewRunnerWithAgentFactory("coordinator", "coordinator",
+				func(context.Context, frameworkagent.RunOptions) (frameworkagent.Agent, error) {
+					callbacks := frameworkagent.NewCallbacks().RegisterBeforeAgent(
+						discovery.SubAgentCallback("agent", nil))
+					coordinator = llmagent.New("coordinator",
+						llmagent.WithModel(model),
+						llmagent.WithSubAgents([]frameworkagent.Agent{staticAgent}),
+						llmagent.WithAgentCallbacks(callbacks),
+					)
+					return coordinator, nil
+				},
+			)
+			t.Cleanup(func() { _ = agentRunner.Close() })
+
+			require.Equal(t, "done", runDiscoveryCoordinator(t, agentRunner))
+			require.NotNil(t, coordinator)
+			require.Same(t, staticAgent, coordinator.FindSubAgent("static-agent"))
+			if len(test.services) == 0 {
+				require.Len(t, coordinator.SubAgents(), 1)
+				require.Nil(t, coordinator.FindSubAgent("customer-agent"))
+				return
+			}
+			require.Len(t, coordinator.SubAgents(), 2)
+			require.NotNil(t, coordinator.FindSubAgent("customer-agent"))
+		})
+	}
+}
+
 func TestAutoDiscoveryIsolatesRootsWithSharedCallerState(t *testing.T) {
 	rt := newAutoDiscoveryRuntime(t, &fakeAgentCatalog{
 		response: catalogResponse(catalogService("customer-agent")),

@@ -261,11 +261,24 @@ coordinator := llmagent.New(
 
 真实 Polaris 目录适配放在 `polaris_agent_discovery` 构建标签后。验证期间，
 `go.mod` 将 `polaris-go` 模块固定到
-`github.com/peerless1024/polaris-go@v0.0.0-20261214031504-103aa0c3a89c`，即
+`github.com/peerless1024/polaris-go@v0.0.0-20261214093527-1144259f34aa`，即
 当前 `peerless1024/feat/list-agents` 提交。该版本暴露
 `NewAgentDiscoveryAPIByContext` 和 `model.WithAgentDiscoveryToken`，无需本机
-`go.work`。正式发布前需将该 fork 固定版本替换为已发布的 SDK 版本。目录查询
-可通过 `WithCatalogToken` 在运行 Context 上设置调用凭证，也可以在
+`go.work`。
+
+依赖模块的 `replace` 不会传递给它的使用方。下游模块启用
+`polaris_agent_discovery` 时，必须依赖包含 polarismesh/polaris-go#301 的
+`polaris-go` 版本。在 SDK 正式发布前，需要在下游模块中增加相同的 fork
+override：
+
+```go
+replace github.com/polarismesh/polaris-go => github.com/peerless1024/polaris-go v0.0.0-20261214093527-1144259f34aa
+```
+
+`integration/downstream-consumer` 是一个独立模块，用于验证该下游 override。
+CI 会分别构建默认模式和 `polaris_agent_discovery` 模式。正式发布前需将该
+fork 固定版本替换为已发布的 SDK 版本。目录查询可通过 `WithCatalogToken`
+在运行 Context 上设置调用凭证，也可以在
 `WithCatalogContext` 回调中设置。现有 `ConsumerAPI.GetInstances`
 没有 Context。调用方凭证需要 `naming.ContextInstanceLister` 通过
 `CatalogTokenFromContext` 获取并使用本次凭证。默认 lister 使用 SDKContext

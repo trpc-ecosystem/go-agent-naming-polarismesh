@@ -16,10 +16,21 @@ the validated AgentCard used for the A2A call.
 
 The real Polaris catalog integration is behind the
 `polaris_agent_discovery` build tag. For verification, `go.mod` pins
-`github.com/peerless1024/polaris-go@v0.0.0-20261214031504-103aa0c3a89c`, the
+`github.com/peerless1024/polaris-go@v0.0.0-20261214093527-1144259f34aa`, the
 current `peerless1024/feat/list-agents` revision that exposes
 `NewAgentDiscoveryAPIByContext` and `model.WithAgentDiscoveryToken`. No local
 `go.work` is required.
+
+The adapter's `replace` directive is not inherited by downstream modules. A
+consumer that enables `polaris_agent_discovery` must require a `polaris-go`
+version containing polarismesh/polaris-go#301. Until that SDK is released, add
+this override to the consumer's `go.mod`:
+
+```go
+replace github.com/polarismesh/polaris-go => github.com/peerless1024/polaris-go v0.0.0-20261214093527-1144259f34aa
+```
+
+`integration/downstream-consumer` verifies the consumer-side override in CI.
 
 Run the two providers in separate terminals. Set `POLARIS_SERVER` to the
 Polaris host and use a provider address reachable by the coordinator.

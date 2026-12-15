@@ -471,7 +471,7 @@ func (d *AutoDiscovery) SubAgentCallback(query string, topK *int) frameworkagent
 		if err != nil {
 			return nil, err
 		}
-		coordinator.SetSubAgents(discovered.Agents)
+		coordinator.SetSubAgents(mergeSubAgents(args.Invocation.Agent.SubAgents(), discovered.Agents))
 		if fallback := discovered.Fallback; fallback != nil {
 			text := fallback.Text
 			if fallback.Status != InvocationStatusCompleted {
@@ -485,6 +485,32 @@ func (d *AutoDiscovery) SubAgentCallback(query string, topK *int) frameworkagent
 		}
 		return run, nil
 	}
+}
+
+// mergeSubAgents keeps the configured list first and appends only discovered
+// Agents whose names are not already present. A configured static Agent
+// therefore wins a name collision with a catalog result.
+func mergeSubAgents(configured, discovered []frameworkagent.Agent) []frameworkagent.Agent {
+	merged := make([]frameworkagent.Agent, 0, len(configured)+len(discovered))
+	names := make(map[string]struct{}, len(configured)+len(discovered))
+	for _, subAgent := range configured {
+		merged = append(merged, subAgent)
+		if subAgent != nil {
+			names[subAgent.Info().Name] = struct{}{}
+		}
+	}
+	for _, subAgent := range discovered {
+		if subAgent == nil {
+			continue
+		}
+		name := subAgent.Info().Name
+		if _, exists := names[name]; exists {
+			continue
+		}
+		merged = append(merged, subAgent)
+		names[name] = struct{}{}
+	}
+	return merged
 }
 
 // ToolFilter hides discovery tools when a static target already matched.

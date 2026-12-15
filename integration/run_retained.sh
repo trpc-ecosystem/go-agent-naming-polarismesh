@@ -289,7 +289,7 @@ start() {
     STARTED+=("${record}")
 }
 
-start a2a
+start a2a -run '^TestA2ARegistrationDiscoveryStreamingAndCancellation$'
 start a2a-auto-discovery \
     -run '^TestA2AAutoDiscoverySearchInvalidationAndInvocation$'
 start mcp -run '^TestMCPMetadataContractDiscoveryAndPool$'

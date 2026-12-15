@@ -46,6 +46,15 @@ jobs:
       - name: Build Agent discovery catalog
         run: go build -tags=polaris_agent_discovery ./...
 
+      - name: Build Agent discovery catalog from downstream module
+        working-directory: integration/downstream-consumer
+        run: |
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum
+          go build -o "${RUNNER_TEMP}/downstream-consumer" .
+          go build -tags=polaris_agent_discovery \
+            -o "${RUNNER_TEMP}/downstream-consumer-agent-discovery" .
+
       - name: Run unit tests with race detector and coverage
         run: |
           go test -race -count=1 -timeout=15m \
