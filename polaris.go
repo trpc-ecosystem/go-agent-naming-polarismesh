@@ -60,8 +60,12 @@ type (
 	ResolvedAgent = naming.ResolvedAgent
 	// Resolver discovers healthy A2A instances.
 	Resolver = naming.Resolver
-	// RemoteAgentOptionsFactory creates independently owned client options.
+	// RemoteAgentOptionsFactory creates independently owned A2A v1.0 client options.
 	RemoteAgentOptionsFactory = naming.RemoteAgentOptionsFactory
+	// RemoteAgentV0OptionsFactory creates independently owned A2A v0.2.x client options.
+	RemoteAgentV0OptionsFactory = naming.RemoteAgentV0OptionsFactory
+	// RemoteAgentProtocolOptions groups protocol-specific A2A client option factories.
+	RemoteAgentProtocolOptions = naming.RemoteAgentProtocolOptions
 	// RegistrationSnapshot is the atomic registration metadata/host/version/port/protocol view.
 	RegistrationSnapshot = naming.RegistrationSnapshot
 	// MetadataProvider supplies instance metadata at registration.
@@ -127,6 +131,8 @@ var (
 	ErrNoAvailableInstance = errors.ErrNoAvailableInstance
 	// ErrUnsupportedProtocolBinding indicates that the fixed A2A client cannot use a binding.
 	ErrUnsupportedProtocolBinding = errors.ErrUnsupportedProtocolBinding
+	// ErrProtocolOptionsMismatch indicates option factories do not match the selected protocol version.
+	ErrProtocolOptionsMismatch = errors.ErrProtocolOptionsMismatch
 	// ErrAgentServiceAPIUnsupported indicates that AgentAPI is unavailable.
 	ErrAgentServiceAPIUnsupported = errors.ErrAgentServiceAPIUnsupported
 	// ErrSkillInstallerUnsupported indicates that SkillAPI is unavailable.

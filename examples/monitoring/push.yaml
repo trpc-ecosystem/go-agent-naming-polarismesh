@@ -1,0 +1,15 @@
+global:
+  serverConnector:
+    addresses:
+      - "${POLARIS_SERVER}:8091"
+    token: "${POLARIS_TOKEN}"
+  statReporter:
+    enable: true
+    chain: [prometheus]
+    plugin:
+      prometheus:
+        type: push
+        reportVersion: 2
+        pushGatewayBatchSemantics: true
+        address: "${POLARIS_PUSHGATEWAY_ADDRESS}"
+        interval: 10s
