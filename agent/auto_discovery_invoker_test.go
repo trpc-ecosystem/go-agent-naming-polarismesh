@@ -502,6 +502,88 @@ func TestPolarisAgentInvokerRejectsRedirects(t *testing.T) {
 	}
 }
 
+func a2aMixedBindingInstance(t *testing.T, id string, port int) model.Instance {
+	t.Helper()
+	cfg := testutil.ProviderConfig()
+	cfg.AdvertisePort = port
+	card, err := agentcard.NewAgentCard(cfg)
+	require.NoError(t, err)
+	card.SupportedInterfaces = append(card.SupportedInterfaces, protocol.AgentInterface{
+		URL:             "http://127.0.0.1:" + strconv.Itoa(port) + "/agent",
+		ProtocolBinding: protocol.ProtocolBindingHTTPJSON,
+		ProtocolVersion: protocol.ProtocolVersionV1,
+	})
+	metadata, err := agentcard.BuildAgentInstanceMetadata(cfg, card)
+	require.NoError(t, err)
+	return testutil.InstanceWithMetadata(id, cfg.AdvertiseHost, uint32(port), true, false, metadata)
+}
+
+func TestPolarisAgentInvokerCallCompletionPreservesHTTPStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		binding      string
+		requestPath  string
+		responseCode int
+	}{
+		{
+			name: "jsonrpc/403", binding: protocol.ProtocolBindingJSONRPC,
+			requestPath: "/a2a/", responseCode: http.StatusForbidden,
+		},
+		{
+			name: "jsonrpc/503", binding: protocol.ProtocolBindingJSONRPC,
+			requestPath: "/a2a/", responseCode: http.StatusServiceUnavailable,
+		},
+		{
+			name: "http+json/403", binding: protocol.ProtocolBindingHTTPJSON,
+			requestPath: "/agent/message:send", responseCode: http.StatusForbidden,
+		},
+		{
+			name: "http+json/503", binding: protocol.ProtocolBindingHTTPJSON,
+			requestPath: "/agent/message:send", responseCode: http.StatusServiceUnavailable,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			instance := a2aMixedBindingInstance(t, "instance", 18080)
+			runtime := newInvokerRuntime(t, &recordingInstanceLister{
+				response: testutil.InstancesResponse(instance),
+			})
+			completions := make(chan a2aclient.CallCompletion, 1)
+			invoker := &polarisAgentInvoker{
+				runtime:         runtime,
+				protocolBinding: tc.binding,
+				clientOptions: func(context.Context, AgentCandidate) ([]a2aclient.Option, error) {
+					client := &http.Client{Transport: a2aTestTransport(func(req *http.Request) (*http.Response, error) {
+						require.Equal(t, tc.requestPath, req.URL.Path)
+						_ = req.Body.Close()
+						response := a2aTestResponse(tc.responseCode, "")
+						response.Request = req
+						return response, nil
+					})}
+					return []a2aclient.Option{
+						a2aclient.WithHTTPClient(client),
+						a2aclient.WithCallCompletionCallback(func(_ context.Context, completion a2aclient.CallCompletion) {
+							completions <- completion
+						}),
+					}, nil
+				},
+			}
+
+			_, err := invoker.Invoke(context.Background(), a2aTestInvocation())
+			require.ErrorIs(t, err, a2aHTTPStatusError(tc.responseCode))
+			var completion a2aclient.CallCompletion
+			select {
+			case completion = <-completions:
+			case <-time.After(time.Second):
+				t.Fatal("A2A call completion callback was not invoked")
+			}
+			require.Equal(t, protocol.MethodMessageSend, completion.Operation)
+			require.Equal(t, tc.responseCode, completion.HTTPStatus)
+			require.Equal(t, a2aclient.CallResultNone, completion.ResultKind)
+			require.Error(t, completion.Err)
+		})
+	}
+}
+
 type incompleteA2ABody struct {
 	closed bool
 }

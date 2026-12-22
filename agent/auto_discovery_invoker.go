@@ -216,7 +216,8 @@ func (h boundedA2AHTTPHandler) Handle(
 	bodyReader := response.Body
 	defer func() { _ = bodyReader.Close() }()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, a2aHTTPStatusError(response.StatusCode)
+		// Keep the response so call completion observers see the actual HTTP status.
+		return response, a2aHTTPStatusError(response.StatusCode)
 	}
 	if response.ContentLength > h.maxBytes {
 		return nil, fmt.Errorf("%w: content length %d exceeds %d",
