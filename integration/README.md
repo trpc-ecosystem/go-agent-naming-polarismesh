@@ -162,10 +162,12 @@ make -C integration package TARGET=linux/amd64
 ```
 
 The binary package is
-`integration/dist/go-agent-naming-integration-linux-amd64-bin.zip`. It contains
-all integration test executables and the AgentCard provider/client examples,
-so the cloud machine does not need Go. The target OS/architecture must match
-the cloud machine. Binaries are statically built with `CGO_ENABLED=0`.
+`integration/dist/go-agent-naming-integration-linux-amd64-bin-<YYYYMMDD-HHMMSS>.zip`
+(for example `go-agent-naming-integration-linux-amd64-bin-20261222-114300.zip`).
+The build timestamp keeps repeated builds from overwriting earlier archives.
+It contains all integration test executables and the AgentCard provider/client
+examples, so the cloud machine does not need Go. The target OS/architecture
+must match the cloud machine. Binaries are statically built with `CGO_ENABLED=0`.
 
 The package contains the integration tree, `PACKAGE-INFO.txt`, `Makefile`, and
 these cloud entrypoints:
@@ -186,7 +188,7 @@ to Polaris. It does not need Go.
 After cloud-side unpacking, use the existing entrypoints:
 
 ```bash
-unzip go-agent-naming-integration-linux-amd64-bin.zip
+unzip go-agent-naming-integration-linux-amd64-bin-20261222-114300.zip  # use your build timestamp
 cd go-agent-naming-integration
 export POLARIS_SERVER=your-polaris-host
 bash integration/verify_all.sh --run-id cloud-verify-01

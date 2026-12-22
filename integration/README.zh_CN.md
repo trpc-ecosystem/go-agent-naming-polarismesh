@@ -150,9 +150,11 @@ make -C integration package TARGET=linux/amd64
 ```
 
 二进制包输出为
-`integration/dist/go-agent-naming-integration-linux-amd64-bin.zip`，包含全部
-integration test 可执行文件和 AgentCard provider/client，因此云端不需要安装
-Go。目标 OS/CPU 架构必须与云端一致；二进制使用 `CGO_ENABLED=0` 静态编译。
+`integration/dist/go-agent-naming-integration-linux-amd64-bin-<YYYYMMDD-HHMMSS>.zip`
+（例如 `go-agent-naming-integration-linux-amd64-bin-20261222-114300.zip`），
+文件名带构建时间戳，重复打包不会覆盖旧包。包内包含全部 integration test
+可执行文件和 AgentCard provider/client，因此云端不需要安装 Go。目标 OS/CPU
+架构必须与云端一致；二进制使用 `CGO_ENABLED=0` 静态编译。
 
 压缩包包含 integration 目录、`PACKAGE-INFO.txt`、`Makefile`，以及：
 
@@ -171,7 +173,7 @@ Go。目标 OS/CPU 架构必须与云端一致；二进制使用 `CGO_ENABLED=0`
 云端解包后直接使用现有入口：
 
 ```bash
-unzip go-agent-naming-integration-linux-amd64-bin.zip
+unzip go-agent-naming-integration-linux-amd64-bin-20261222-114300.zip  # 换成实际构建时间戳
 cd go-agent-naming-integration
 export POLARIS_SERVER=your-polaris-host
 bash integration/verify_all.sh --run-id cloud-verify-01
