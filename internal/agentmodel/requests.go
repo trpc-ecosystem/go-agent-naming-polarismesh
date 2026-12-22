@@ -21,6 +21,8 @@ type EnsureAgentServiceRequest struct {
 	Namespace string
 	Service   string
 	// Metadata 为 nil 时保持原值；非 nil（包括空 map）时整体替换。
+	// 已存在的 AI Agent 服务由服务端管理的 disable-discover 在未显式提供该
+	// key 时保留原值。
 	Metadata map[string]string
 	// Skills 为 nil 时保持原值；非 nil（包括空 slice）时整体替换。
 	Skills []model.AgentSkill

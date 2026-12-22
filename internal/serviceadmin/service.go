@@ -47,7 +47,14 @@ type serviceWriteState struct {
 	superseded  map[string]struct{}
 }
 
-const serviceReadAfterWriteInterval = 100 * time.Millisecond
+const (
+	serviceReadAfterWriteInterval = 100 * time.Millisecond
+	// metadataKeyDisableDiscover is owned by the server for AI Agent services:
+	// create overwrites it from the namespace ai-agent-discover policy and
+	// ignores any request value, while update replaces the whole metadata map
+	// and would drop the policy flag if a caller update omitted it.
+	metadataKeyDisableDiscover = "disable-discover"
+)
 
 type serviceWritePayload struct {
 	Name                 string             `json:"name"`
@@ -299,6 +306,7 @@ func (c *Client) createService(
 		Metadata:         metadata,
 		ExtendedMetadata: extended,
 	}
+	payload.Metadata = createServiceMetadata(payload.ServiceType, payload.Metadata)
 	idempotentNoNeed := extended == nil || len(*extended) > 0
 	writeErr := c.writeService(ctx, http.MethodPost, payload, idempotentNoNeed)
 	if writeErr != nil {
@@ -314,12 +322,12 @@ func (c *Client) createService(
 		}
 		return nil, writeErr
 	}
-	record, err := c.getServiceAfterWrite(ctx, req.Namespace, req.Service, metadata, extended)
+	record, err := c.getServiceAfterWrite(ctx, req.Namespace, req.Service, payload.Metadata, extended)
 	if err != nil {
 		return nil, err
 	}
 	c.rememberConfirmedServiceState(
-		req.Namespace, req.Service, metadata, extended, serviceRecordRevision(record))
+		req.Namespace, req.Service, recordMetadata(record), extended, serviceRecordRevision(record))
 	if err = validateServiceType(record, req.Namespace, req.Service, &req.Type); err != nil {
 		return nil, err
 	}
@@ -388,7 +396,7 @@ func (c *Client) EnsureAgentService(req *agentmodel.EnsureAgentServiceRequest) (
 		ExtendedMetadata: &extended,
 	}
 	if req.Metadata != nil {
-		payload.Metadata = &metadata
+		payload.Metadata = createServiceMetadata(payload.ServiceType, &metadata)
 	}
 	writeErr := c.writeService(ctx, http.MethodPost, payload, false)
 	if writeErr != nil {
@@ -410,7 +418,7 @@ func (c *Client) EnsureAgentService(req *agentmodel.EnsureAgentServiceRequest) (
 		return nil, err
 	}
 	c.rememberConfirmedServiceState(
-		req.Namespace, req.Service, payload.Metadata, &extended, serviceRecordRevision(record))
+		req.Namespace, req.Service, recordMetadata(record), &extended, serviceRecordRevision(record))
 	return record, validateAgentServiceType(record, req.Namespace, req.Service)
 }
 
@@ -561,6 +569,7 @@ func (c *Client) updateServiceState(
 		return nil, model.NewSDKError(model.ErrCodeServiceWriteError, nil,
 			"service update record is empty")
 	}
+	metadata = preserveManagedMetadata(record, metadata)
 	if checkMatched {
 		matched, err := serviceTargetMatches(record, metadata, extended)
 		if err != nil {
@@ -861,7 +870,7 @@ func serviceTargetMatches(
 ) (bool, error) {
 	if expectedMetadata != nil {
 		if record == nil || record.Service == nil ||
-			!stringMapsEqual(record.Service.GetMetadata(), *expectedMetadata) {
+			!serviceMetadataMatches(record.Service, *expectedMetadata) {
 			return false, nil
 		}
 	}
@@ -871,16 +880,75 @@ func serviceTargetMatches(
 	return true, nil
 }
 
-func stringMapsEqual(left, right map[string]string) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for key, value := range left {
-		if right[key] != value {
+// serviceMetadataMatches requires every expected key to be present with the
+// expected value. The only tolerated extra key is disable-discover on an AI
+// Agent service, because the server injects it during creation.
+func serviceMetadataMatches(service *apiservice.Service, expected map[string]string) bool {
+	actual := service.GetMetadata()
+	for key, value := range expected {
+		actualValue, ok := actual[key]
+		if !ok || actualValue != value {
 			return false
 		}
 	}
+	managed := service.GetServiceType() == apiservice.ServiceType_SERVICE_TYPE_AI_AGENT
+	for key := range actual {
+		if _, ok := expected[key]; ok {
+			continue
+		}
+		if managed && key == metadataKeyDisableDiscover {
+			continue
+		}
+		return false
+	}
 	return true
+}
+
+func isAIAgentServiceType(serviceType string) bool {
+	return serviceType == model.ServiceTypeAIAgent.String()
+}
+
+// createServiceMetadata drops the server-managed discoverability key from an
+// AI Agent create request. The server overwrites it from the namespace policy,
+// so it cannot be confirmed or stored as part of the caller's target state.
+func createServiceMetadata(
+	serviceType string, metadata *map[string]string,
+) *map[string]string {
+	if metadata == nil || !isAIAgentServiceType(serviceType) {
+		return metadata
+	}
+	values := cloneMap(*metadata)
+	delete(values, metadataKeyDisableDiscover)
+	return &values
+}
+
+// preserveManagedMetadata keeps the server-assigned disable-discover value
+// when a metadata replacement on an existing AI Agent does not mention it.
+func preserveManagedMetadata(
+	record *serviceRecord, metadata *map[string]string,
+) *map[string]string {
+	if metadata == nil || record == nil || record.Service == nil ||
+		record.Service.GetServiceType() != apiservice.ServiceType_SERVICE_TYPE_AI_AGENT {
+		return metadata
+	}
+	values := cloneMap(*metadata)
+	if _, ok := values[metadataKeyDisableDiscover]; ok {
+		return &values
+	}
+	current, ok := record.Service.GetMetadata()[metadataKeyDisableDiscover]
+	if !ok {
+		return &values
+	}
+	values[metadataKeyDisableDiscover] = current
+	return &values
+}
+
+func recordMetadata(record *serviceRecord) *map[string]string {
+	if record == nil || record.Service == nil {
+		return nil
+	}
+	values := cloneMap(record.Service.GetMetadata())
+	return &values
 }
 
 func (c *Client) getServiceAfterWrite(

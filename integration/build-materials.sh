@@ -24,6 +24,9 @@ Options:
                     Binary target (default: linux/amd64)
       --clean       Remove integration/dist and exit
   -h, --help        Show this help
+
+By default the archive is written to integration/dist as
+go-agent-naming-integration-<os>-<arch>-bin-<YYYYMMDD-HHMMSS>.zip.
 EOF
 }
 
@@ -87,8 +90,10 @@ if [[ ! "${TARGET}" =~ ^[A-Za-z0-9_]+/[A-Za-z0-9_]+$ ]]; then
 fi
 target_os="${TARGET%%/*}"
 target_arch="${TARGET#*/}"
-[[ -n "${OUTPUT}" ]] ||
-    OUTPUT="${DIST_DIR}/${BUNDLE_NAME}-${target_os}-${target_arch}-bin.zip"
+if [[ -z "${OUTPUT}" ]]; then
+    build_timestamp="$(date '+%Y%m%d-%H%M%S')"
+    OUTPUT="${DIST_DIR}/${BUNDLE_NAME}-${target_os}-${target_arch}-bin-${build_timestamp}.zip"
+fi
 
 require_bin "${ZIP}"
 require_bin "${UNZIP}"
