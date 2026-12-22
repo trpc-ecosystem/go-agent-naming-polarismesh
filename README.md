@@ -300,15 +300,14 @@ tag. This branch requires the official Polaris SDK revision with Agent discovery
 (polarismesh/polaris-go#301) and call monitoring (polarismesh/polaris-go#302).
 It also pins the A2A client revision that provides the call completion callback.
 
-The Polaris SDK and the v2 call observer are available from their official
-modules, so consumers require both revisions directly. Only the A2A 0.2.x
-observer still uses a main-module `replace`.
+The Polaris SDK and the A2A v0.2.x and v2 call completion observers are
+available from their official modules. Consumers require those revisions
+directly; no main-module `replace` directives are needed.
 
 ```go
 require github.com/polarismesh/polaris-go v1.8.1-0.20261218025301-613b84bd24c4
-require trpc.group/trpc-go/trpc-a2a-go/v2 v2.0.0-alpha.3.0.20261217092515-1782950b485b
-
-replace trpc.group/trpc-go/trpc-a2a-go => github.com/peerless1024/trpc-a2a-go v0.0.0-20261218032828-ef15078b3e8e
+require trpc.group/trpc-go/trpc-a2a-go v0.2.6-0.20261222072737-6fc6f4694d08
+require trpc.group/trpc-go/trpc-a2a-go/v2 v2.0.0-alpha.3.0.20261222072755-7b424481427c
 ```
 
 `integration/downstream-consumer` is a separate module that demonstrates this
@@ -530,16 +529,14 @@ New -> Prepare -> Serve -> stop serving -> Runtime.Close
 
 ## Development
 
-This feature branch pins three commits through remote `replace` directives in
-`go.mod`: the A2A 0.2.x and v1 completion observers plus polaris-go v2 metrics.
-The MCP request method context is available from the merged upstream
-`trpc-mcp-go` version in `require`, so no MCP replacement is needed.
-Applications consuming this branch must copy the three directives to their main
-`go.mod` or `go.work` until the corresponding upstream versions are available.
-To test unpublished fixes together, use a local `go.work` with the adapter
-under `use` and workspace `replace` directives for the three dependency
-checkouts, or use a copy of the adapter's `go.mod` through `-modfile` with the
-same replacements. Run those builds with the matching v2 gateway.
+The A2A completion observers, polaris-go v2 metrics, and MCP request method
+context are available from the merged upstream versions in `require`, so no
+remote `replace` directives are needed. Applications consuming this branch use
+the same official module versions. To test unpublished fixes together, use a
+local `go.work` with the adapter under `use` and workspace `replace` directives
+for the dependency checkouts, or use a copy of the adapter's `go.mod` through
+`-modfile` with the same local overrides. Run those builds with the matching v2
+gateway.
 
 The generic naming adapter is pinned to `trpc-naming-polarismesh v1.1.0`. There
 are no filesystem replacements.

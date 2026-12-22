@@ -270,14 +270,13 @@ coordinator := llmagent.New(
 官方 Polaris SDK 同时包含 Agent 发现（polarismesh/polaris-go#301）和调用监控
 （polarismesh/polaris-go#302），固定的 A2A 客户端版本提供调用完成回调。
 
-Polaris SDK 和 v2 调用完成观测均已进入官方模块，下游直接 `require` 对应版本；
-只有 A2A 0.2.x 观测仍使用主模块的 `replace` 固定版本。
+Polaris SDK 以及 A2A 0.2.x、v2 调用完成观测均已进入官方模块，下游直接
+`require` 对应版本，无需主模块 `replace`。
 
 ```go
 require github.com/polarismesh/polaris-go v1.8.1-0.20261218025301-613b84bd24c4
-require trpc.group/trpc-go/trpc-a2a-go/v2 v2.0.0-alpha.3.0.20261217092515-1782950b485b
-
-replace trpc.group/trpc-go/trpc-a2a-go => github.com/peerless1024/trpc-a2a-go v0.0.0-20261218032828-ef15078b3e8e
+require trpc.group/trpc-go/trpc-a2a-go v0.2.6-0.20261222072737-6fc6f4694d08
+require trpc.group/trpc-go/trpc-a2a-go/v2 v2.0.0-alpha.3.0.20261222072755-7b424481427c
 ```
 
 `integration/downstream-consumer` 是一个独立模块，用于验证上述配置。
@@ -458,13 +457,11 @@ New -> Prepare -> Serve -> 停止服务 -> Runtime.Close
 
 ## 开发
 
-本功能分支在 `go.mod` 中通过三条远程 `replace` 固定 A2A 0.2.x/v1 完成观测和
-polaris-go v2 指标。MCP 请求方法 context 已包含在 `require` 指定的上游
-`trpc-mcp-go` 版本中，无需 MCP `replace`。对应的上游版本发布前，下游应用使用本分支时
-需把这三条 `replace` 复制到自己的 `go.mod` 或 `go.work`。联调尚未发布的修复时，
-在临时 `go.work` 中用 `use` 指定适配器，再把三个模块分别 `replace` 到本地工作区，
-或通过 `-modfile` 使用带同样替换的适配器 `go.mod` 副本。Push 联调需同时使用支持
-该协议的 v2 网关。
+A2A 调用完成观测、polaris-go v2 指标和 MCP 请求方法 context 均已包含在 `require`
+指定的官方上游版本中，无需远程 `replace`。下游应用使用本分支时直接依赖相同官方
+版本。联调尚未发布的修复时，在临时 `go.work` 中用 `use` 指定适配器，并对相关
+依赖使用 workspace `replace`，或通过 `-modfile` 使用带相同本地替换的适配器
+`go.mod` 副本。Push 联调需同时使用支持该协议的 v2 网关。
 
 通用 naming 适配层固定为 `trpc-naming-polarismesh v1.1.0`，不使用本地路径 replace。
 

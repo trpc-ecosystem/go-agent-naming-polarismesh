@@ -78,8 +78,8 @@ require (
 	google.golang.org/protobuf v1.36.5 // indirect
 	gopkg.in/yaml.v2 v2.4.0 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
-	trpc.group/trpc-go/trpc-a2a-go v0.2.6-0.20260721084546-18c8244d0acb // indirect
-	trpc.group/trpc-go/trpc-a2a-go/v2 v2.0.0-alpha.3.0.20261217092515-1782950b485b // indirect
+	trpc.group/trpc-go/trpc-a2a-go v0.2.6-0.20261222072737-6fc6f4694d08 // indirect
+	trpc.group/trpc-go/trpc-a2a-go/v2 v2.0.0-alpha.3.0.20261222072755-7b424481427c // indirect
 	trpc.group/trpc-go/trpc-agent-go v1.13.0 // indirect
 	trpc.group/trpc-go/trpc-go v1.1.0 // indirect
 	trpc.group/trpc-go/trpc-mcp-go v0.0.21-0.20261216110200-917cbba41c25 // indirect
@@ -88,5 +88,3 @@ require (
 )
 
 replace trpc.group/trpc-go/trpc-agent-naming-polarismesh => ../..
-
-replace trpc.group/trpc-go/trpc-a2a-go => github.com/peerless1024/trpc-a2a-go v0.0.0-20261218032828-ef15078b3e8e
