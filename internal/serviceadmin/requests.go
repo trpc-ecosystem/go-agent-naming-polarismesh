@@ -65,6 +65,8 @@ type ServiceWriteRequest struct {
 	Service   string
 	Type      model.ServiceType
 	// Metadata is nil to preserve, or non-nil to replace the complete map.
+	// For an existing AI Agent service, a server-managed disable-discover value
+	// is carried over unless the replacement names that key explicitly.
 	Metadata *map[string]string
 	// ExtendedMetadata is nil to preserve, or non-nil to replace the complete list.
 	// An empty, non-nil slice explicitly clears all extended metadata.
