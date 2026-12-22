@@ -149,12 +149,16 @@ func TestResolverStaleEmptyResponseCannotClearNewSuccess(t *testing.T) {
 }
 
 func clientOptionsFactory(transport http.RoundTripper) RemoteAgentOptionsFactory {
+	return clientOptionsFactoryWithTimeout(transport, time.Second)
+}
+
+func clientOptionsFactoryWithTimeout(transport http.RoundTripper, timeout time.Duration) RemoteAgentOptionsFactory {
 	return func(context.Context) ([]a2aagent.Option, error) {
 		return []a2aagent.Option{
 			a2aagent.WithCustomA2AConverter(testA2AMessageConverter{}),
 			a2aagent.WithA2AClientExtraOptions(
 				a2aclient.WithHTTPClient(&http.Client{Transport: transport}),
-				a2aclient.WithTimeout(time.Second),
+				a2aclient.WithTimeout(timeout),
 			),
 		}, nil
 	}
@@ -280,18 +284,16 @@ func TestResolverCardChangeDoesNotWaitForInFlightRequest(t *testing.T) {
 	lister := &testutil.FakeInstanceLister{Responses: []*model.InstancesResponse{
 		testutil.InstancesResponse(first), testutil.InstancesResponse(first), testutil.InstancesResponse(second),
 	}}
-	resolver, err := newTestResolver(lister)
+	reporter := &reportingInstanceLister{FakeInstanceLister: lister, calls: make(chan *api.ServiceCallResult, 2)}
+	resolver, err := newTestResolver(reporter)
 	require.NoError(t, err)
 	transport := &blockedFirstTransport{started: make(chan struct{}), release: make(chan struct{})}
 	remote, err := resolver.NewRemoteAgent(context.Background(), "caller", clientOptionsFactory(transport))
 	require.NoError(t, err)
-	stream, err := remote.Run(context.Background(), agent.NewInvocation())
+	ctx, cancelFirst := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancelFirst()
+	stream, err := remote.Run(ctx, agent.NewInvocation())
 	require.NoError(t, err)
-	t.Cleanup(func() {
-		close(transport.release)
-		for range stream {
-		}
-	})
 	select {
 	case <-transport.started:
 	case <-time.After(3 * time.Second):
@@ -303,6 +305,11 @@ func TestResolverCardChangeDoesNotWaitForInFlightRequest(t *testing.T) {
 	require.NoError(t, err)
 	checkSuccessfulEvents(t, next)
 	require.NoError(t, nextCtx.Err())
+	require.Same(t, second, takeA2ACall(t, reporter.calls).CalledInstance)
+	close(transport.release)
+	checkSuccessfulEvents(t, stream)
+	require.Same(t, first, takeA2ACall(t, reporter.calls).CalledInstance)
+	require.Empty(t, reporter.calls)
 }
 
 func checkSuccessfulEvents(t *testing.T, stream <-chan *event.Event) {

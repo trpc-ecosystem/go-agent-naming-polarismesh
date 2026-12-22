@@ -32,11 +32,11 @@ Server、Service Contract、Client Pool 和 Watch。
 ## 环境要求
 
 - Go 1.21 或更新版本
-- tRPC-Agent-Go v1.11.0 或更新版本
+- tRPC-Agent-Go v1.13.0 或更新版本
 - tRPC-Go v1.1.0 或更新版本
-- A2A v1 与 `trpc-a2a-go/v2`
+- A2A 0.2.x 与 A2A v1，对应 `trpc-a2a-go` / `trpc-a2a-go/v2`
 - 支持动态 `MetadataProvider` 的 `go-naming-polarismesh`
-- 使用可选 `mcp/` 包时需要 `trpc-mcp-go` v0.0.17
+- 使用可选 `mcp/` 包时需要 `trpc-mcp-go` v0.0.21-0.20261216110200-917cbba41c25
 
 ## Provider
 
@@ -201,6 +201,13 @@ remoteAgent, err := runtime.NewRemoteAgent(ctx, "tenant-a",
 `trpc.group/trpc-go/trpc-a2a-go/v2/client`。尚未发布的适配层 API 将直接传入
 可变 options 的方式调整为工厂，默认不传 options 的调用方式保持一致。
 
+`NewRemoteAgent` 和 `NewRemoteAgentWithBinding` 只接受 A2A 1.0 的 option factory。
+如果选中 A2A 0.2.x 接口且传入了非空 v1 factory，构造会返回
+`ErrProtocolOptionsMismatch`，不会静默忽略这些 options。需要配置 A2A 0.2.x
+客户端时，使用 `NewRemoteAgentWithBindingAndProtocolOptions` 与
+`RemoteAgentProtocolOptions{V0: ...}` 及 `RemoteAgentV0OptionsFactory`；
+只会调用与选中线协议版本匹配的 factory 列表。
+
 ## 动态发现 Agent
 
 `Runtime.NewAutoDiscovery` 创建 `discover_agents` 和 `invoke_agent` 两个工具。
@@ -259,25 +266,21 @@ coordinator := llmagent.New(
 候选描述、Skills 和 `agentCardUrl` 保持为空。选中实例提供本次调用使用的
 已校验 AgentCard。
 
-真实 Polaris 目录适配放在 `polaris_agent_discovery` 构建标签后。验证期间，
-`go.mod` 将 `polaris-go` 模块固定到
-`github.com/peerless1024/polaris-go@v0.0.0-20261214093527-1144259f34aa`，即
-当前 `peerless1024/feat/list-agents` 提交。该版本暴露
-`NewAgentDiscoveryAPIByContext` 和 `model.WithAgentDiscoveryToken`，无需本机
-`go.work`。
+真实 Polaris 目录适配使用 `polaris_agent_discovery` 构建标签。当前分支依赖的
+官方 Polaris SDK 同时包含 Agent 发现（polarismesh/polaris-go#301）和调用监控
+（polarismesh/polaris-go#302），固定的 A2A 客户端版本提供调用完成回调。
 
-依赖模块的 `replace` 不会传递给它的使用方。下游模块启用
-`polaris_agent_discovery` 时，必须依赖包含 polarismesh/polaris-go#301 的
-`polaris-go` 版本。在 SDK 正式发布前，需要在下游模块中增加相同的 fork
-override：
+Polaris SDK 以及 A2A 0.2.x、v2 调用完成观测均已进入官方模块，下游直接
+`require` 对应版本，无需主模块 `replace`。
 
 ```go
-replace github.com/polarismesh/polaris-go => github.com/peerless1024/polaris-go v0.0.0-20261214093527-1144259f34aa
+require github.com/polarismesh/polaris-go v1.8.1-0.20261218025301-613b84bd24c4
+require trpc.group/trpc-go/trpc-a2a-go v0.2.6-0.20261222072737-6fc6f4694d08
+require trpc.group/trpc-go/trpc-a2a-go/v2 v2.0.0-alpha.3.0.20261222072755-7b424481427c
 ```
 
-`integration/downstream-consumer` 是一个独立模块，用于验证该下游 override。
-CI 会分别构建默认模式和 `polaris_agent_discovery` 模式。正式发布前需将该
-fork 固定版本替换为已发布的 SDK 版本。目录查询可通过 `WithCatalogToken`
+`integration/downstream-consumer` 是一个独立模块，用于验证上述配置。
+CI 会分别构建默认模式和 `polaris_agent_discovery` 模式。目录查询可通过 `WithCatalogToken`
 在运行 Context 上设置调用凭证，也可以在
 `WithCatalogContext` 回调中设置。现有 `ConsumerAPI.GetInstances`
 没有 Context。调用方凭证需要 `naming.ContextInstanceLister` 通过
@@ -375,6 +378,48 @@ MCP notification 名称不会截断或作为非法 InterfaceDescriptor 上报，
 Service Contract JSON 的 `notifications` 字段中；核心 request method 仍写入服务端
 interface 表。
 
+## 调用监控
+
+- **Agent 调 Agent**。Resolver 使用 `ConsumerAPI` 时，按选中的北极星实例上报
+  `SendMessage` 和 `SendStreamingMessage` 的完成结果。自定义 lister 可实现
+  `UpdateServiceCallResult`，也可通过 `ResolverOptions.Reporter` 指定上报器。
+  启用后由 Resolver 注册 A2A 完成回调。等待输入或认证、已提交及取消记为 `unknown`。
+- **Agent 调 MCP**。将 `PoolConfig.Reporter` 设为 `ConsumerAPI`。选中实例后每次
+  `CallTool` 上报一次。`PoolConfig.OnCallCompletion` 可取得 Tool 名、注册入口路径、
+  完成时间和最后一次 Tool POST 尝试的 HTTP 状态。适配器从请求 context 获取 MCP 方法，
+  支持大请求和 Tasks 模式（`WithTasks`）的提交，排除 `tasks/get` 轮询和重定向后的 GET。
+  Tasks 提交仍不可重放。请求没有收到响应，或自定义 handler 或 Connector 绕开 HTTP
+  观测时，状态记为 `0`。空值、含控制字符、非法 UTF-8 或超长名称归一为
+  `__invalid__`。单个 Pool 超过 1024 个不同名称后，新名称归一为 `__overflow__`。
+  合法名称去除开头的反斜杠后与占位值相同时，指标标签会加一个前导反斜杠。
+  `ToolCallCompletion.ToolName` 保留原值。
+
+每个 Resolver 和 Pool 各用一个后台 worker 向 Reporter 提交结果。队列最多等待
+256 条，满时丢弃新样本。Reporter 返回错误或样本被丢弃时会限频告警。
+`PoolConfig.OnCallCompletion` 仍在调用中同步执行。请先关闭 Resolver 和 Pool，再销毁
+SDKContext。各自的 `Close` 最多等一秒发送已接受的样本，超时后丢弃剩余队列。
+已经开始的 Reporter 调用可能在关闭后结束。Resolver 停止接收样本后才完成的 A2A
+调用仍正常交付业务结果。
+
+在北极星 SDK 配置中启用 `global.statReporter` 以导出指标。推送到 Pushgateway 时，
+将 Prometheus 上报器配置为 `push` 模式，并设置 `reportVersion: 2`。SDK 导出七项
+服务调用指标：调用量、成功量、4xx、5xx、总耗时、最大耗时和最小耗时，耗时使用
+小数毫秒。MCP 保持 `callee_method=tools/call` 并增加 `callee_tool`；Agent 样本使用
+`callee_instance_type=agent`，Tool 标签为空。
+
+可运行的完整示例见 [`examples/monitoring`](examples/monitoring/README.zh_CN.md)：
+提问模式配置 LLM API Key 后，通过向 Agent 提问驱动 MCP Tool 调用，同时上报两类调用监控，
+默认 Pull，可切换为 Push。
+
+Push 模式下 MCP 和 Agent 分别使用
+`/metrics/job/polaris-client/callee_instance_type/{mcp,agent}` 路径。每个固定批次
+携带 v2 版本、SDKContextID、批次号和 UTC 完成分钟请求头。`reportVersion: 2` 的
+Push 必须配置 `pushGatewayBatchSemantics: true`，表示接收端会按
+`(SDKContextID, callee_instance_type, batch_id)` 幂等，并按完成分钟聚合。标准
+Pushgateway 的 PUT 会覆盖同分组，不满足该契约。云端验证转发器还要求返回匹配的
+`X-Polaris-Metrics-Accepted-Batch-ID`，只有 HTTP 200 或 202 会被拒绝。普通微服务、
+限流和熔断指标继续使用 v1 实例路径。
+
 ## 北极星 API
 
 Runtime 使用同一个借用的 SDKContext 创建本仓库的本地 `AgentAPI` 和 `polaris-go` 的
@@ -412,10 +457,13 @@ New -> Prepare -> Serve -> 停止服务 -> Runtime.Close
 
 ## 开发
 
-Core 固定为 `polaris-go` main 快照
-`v1.7.3-0.20261118135400-4fe9e1e0aca7`，通用 naming 适配层固定为
-`trpc-naming-polarismesh v1.0.1-0.20261119025216-6b54006e7aff`。两者均使用
-可获取的模块版本，不再使用 filesystem replace。
+A2A 调用完成观测、polaris-go v2 指标和 MCP 请求方法 context 均已包含在 `require`
+指定的官方上游版本中，无需远程 `replace`。下游应用使用本分支时直接依赖相同官方
+版本。联调尚未发布的修复时，在临时 `go.work` 中用 `use` 指定适配器，并对相关
+依赖使用 workspace `replace`，或通过 `-modfile` 使用带相同本地替换的适配器
+`go.mod` 副本。Push 联调需同时使用支持该协议的 v2 网关。
+
+通用 naming 适配层固定为 `trpc-naming-polarismesh v1.1.0`，不使用本地路径 replace。
 
 ```bash
 go test -race -count=1 ./...
@@ -434,15 +482,20 @@ golangci-lint run ./...
 | [examples/mcp](examples/mcp) | MCP metadata、Service Contract、发现和工具调用 | 需要 |
 | [examples/skill](examples/skill) | Skill 发布、安装、Repository 组装和 `skill_load` | 需要 |
 | [examples/a2a-agentcard](examples/a2a-agentcard) | 已注册 Agent A 调用两个版本的 Agent B | 不需要 |
+| [examples/monitoring](examples/monitoring/README.zh_CN.md) | 确定性回放或通过 LLM Agent 提问产生 A2A、MCP 调用监控；默认 Pull，可切 Push | 可选 |
 
-`a2a`、`mcp`、`skill` 需要一个 OpenAI 兼容的模型服务；所有示例运行时都必须
-提供北极星地址。
-每个示例都提供支持 `--dry-run`、`--force` 和 `--delete-service` 的
-`cleanup.sh`。
+`a2a`、`mcp`、`skill` 以及 monitoring 提问模式需要一个 OpenAI 兼容的模型服务；
+monitoring 的确定性回放不需要 LLM key。所有示例运行时都必须提供北极星地址。
+提供端示例和 `examples/monitoring` 提供支持 `--dry-run`、`--force` 和
+`--delete-service` 的 `cleanup.sh`；monitoring 提问模式会注册 `AI_AGENT` 服务，
+确定性回放不注册资源。
 `a2a-agentcard` Provider 默认验证北极星 AI 注册中心的 AgentCard 1.0/0.3
 多协议增强；显式设置 `-role agent-a|agent-b` 才进入多版本调用流程。
 
 ## 完整集成测试
+
+[监控套件](integration/monitoring/test.zh_CN.md) 只使用本地回环，Pull 验证指标，
+Push 验证接收端成功接收。
 
 `integration/` 提供 A2A、MCP、Skill 以及已注册 `a2a-agentcard` 链路的
 真实服务套件。测试使用确定性或脚本化模型，不需要 LLM key。北极星地址必须

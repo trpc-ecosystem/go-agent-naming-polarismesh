@@ -33,11 +33,11 @@ The implementation is organized by domain, following the layout used by
 ## Requirements
 
 - Go 1.21 or newer
-- tRPC-Agent-Go v1.11.0 or newer
+- tRPC-Agent-Go v1.13.0 or newer
 - tRPC-Go v1.1.0 or newer
-- A2A v1 and `trpc-a2a-go/v2`
+- A2A 0.2.x and A2A v1 through `trpc-a2a-go` / `trpc-a2a-go/v2`
 - `go-naming-polarismesh` with dynamic `MetadataProvider` support
-- `trpc-mcp-go` v0.0.17 when using the optional `mcp/` package
+- `trpc-mcp-go` v0.0.21-0.20261216110200-917cbba41c25 when using the optional `mcp/` package
 
 ## Provider quick start
 
@@ -224,6 +224,14 @@ The example uses `net/http`, `time`,
 `trpc.group/trpc-go/trpc-a2a-go/v2/client`. Passing saved, mutable options directly
 is replaced by this factory contract in the unreleased adapter API.
 
+`NewRemoteAgent` and `NewRemoteAgentWithBinding` accept A2A 1.0 option factories
+only. If a selected interface uses A2A 0.2.x while non-nil v1 factories are
+provided, construction fails with `ErrProtocolOptionsMismatch` instead of
+silently ignoring the options. To configure A2A 0.2.x clients, use
+`NewRemoteAgentWithBindingAndProtocolOptions` with
+`RemoteAgentProtocolOptions{V0: ...}` and `RemoteAgentV0OptionsFactory`; only
+the factory list matching the selected wire protocol version is invoked.
+
 ## Dynamic Agent discovery
 
 `Runtime.NewAutoDiscovery` creates the `discover_agents` and `invoke_agent`
@@ -288,25 +296,23 @@ publishing contract supplies them. The selected instance provides the
 validated AgentCard used for the call.
 
 The real Polaris catalog adapter is behind the `polaris_agent_discovery` build
-tag. For verification, `go.mod` pins the `polaris-go` module to
-`github.com/peerless1024/polaris-go@v0.0.0-20261214093527-1144259f34aa`, the
-current `peerless1024/feat/list-agents` revision that exposes
-`NewAgentDiscoveryAPIByContext` and `model.WithAgentDiscoveryToken`. No local
-`go.work` is required.
+tag. This branch requires the official Polaris SDK revision with Agent discovery
+(polarismesh/polaris-go#301) and call monitoring (polarismesh/polaris-go#302).
+It also pins the A2A client revision that provides the call completion callback.
 
-A dependency's `replace` directive does not apply to its consumers. A
-downstream module that enables `polaris_agent_discovery` must require a
-`polaris-go` version containing polarismesh/polaris-go#301. Until that SDK is
-released, add the same fork override to the downstream module:
+The Polaris SDK and the A2A v0.2.x and v2 call completion observers are
+available from their official modules. Consumers require those revisions
+directly; no main-module `replace` directives are needed.
 
 ```go
-replace github.com/polarismesh/polaris-go => github.com/peerless1024/polaris-go v0.0.0-20261214093527-1144259f34aa
+require github.com/polarismesh/polaris-go v1.8.1-0.20261218025301-613b84bd24c4
+require trpc.group/trpc-go/trpc-a2a-go v0.2.6-0.20261222072737-6fc6f4694d08
+require trpc.group/trpc-go/trpc-a2a-go/v2 v2.0.0-alpha.3.0.20261222072755-7b424481427c
 ```
 
 `integration/downstream-consumer` is a separate module that demonstrates this
-consumer-side override. CI builds it with and without the
-`polaris_agent_discovery` tag. Replace the fork pin with a released SDK
-version before release. Catalog queries accept per-call credentials through
+setup. CI builds it with and without the `polaris_agent_discovery` tag.
+Catalog queries accept per-call credentials through
 `WithCatalogToken` on the run context or in a `WithCatalogContext` provider.
 The current `ConsumerAPI.GetInstances` API has no context, so per-caller instance
 credentials require a `naming.ContextInstanceLister`; the default lister uses
@@ -424,6 +430,61 @@ MCP notification names longer than that are retained in the contract JSON
 `notifications` field instead of being truncated or sent as an invalid
 InterfaceDescriptor. Core request methods remain stored as server interfaces.
 
+## Call monitoring
+
+- **Agent to Agent.** A resolver backed by `ConsumerAPI` reports each A2A
+  `SendMessage` and `SendStreamingMessage` completion for the selected Polaris
+  instance. A custom lister can implement `UpdateServiceCallResult` or be paired
+  with `ResolverOptions.Reporter`. The resolver owns the A2A completion callback
+  when reporting is enabled. Waiting, submitted, and canceled calls are reported
+  as `unknown`.
+- **Agent to MCP.** Set `PoolConfig.Reporter` to your `ConsumerAPI`. The pool
+  reports once per `CallTool` after instance selection. `PoolConfig.OnCallCompletion`
+  also exposes the tool name, registered endpoint path, completion time, and the
+  last tool POST attempt's HTTP status. The adapter uses the MCP method from
+  the request context, so status capture works for large bodies, includes task
+  submissions (`WithTasks`), and excludes `tasks/get` polling and redirected GETs.
+  Task submissions remain non-replayable. The status is `0` if the attempt
+  receives no response or a custom handler or connector bypasses the HTTP
+  observer. Empty, control-character, invalid UTF-8, and overlong Tool names map
+  to `__invalid__`. New names beyond 1024 distinct values per pool map to
+  `__overflow__`. Valid names matching either reserved label after stripping any
+  leading backslashes get one extra backslash in the metric label.
+  `ToolCallCompletion.ToolName` keeps the raw name.
+
+Each resolver and pool submits completed calls to its Reporter from one
+background worker. The queue holds up to 256 pending reports and drops new
+reports when full. Reporter errors and drops produce rate-limited warnings.
+`PoolConfig.OnCallCompletion` still runs inline. Close the resolver and pool
+before destroying the SDK context. Each `Close` gives accepted reports up to one
+second to drain. Unsent reports are discarded when the deadline expires. An
+already running Reporter call can finish after `Close`. A2A calls that finish
+after the resolver stops accepting reports still deliver their business results.
+
+Enable `global.statReporter` in the Polaris SDK configuration for metric export.
+Set the Prometheus `reportVersion` to `2`. The SDK exports seven service-call
+metrics: total, success, 4xx, 5xx, total duration, maximum duration, and minimum
+duration. Durations use decimal milliseconds. MCP keeps
+`callee_method=tools/call` and adds `callee_tool`; Agent samples use
+`callee_instance_type=agent` with an empty Tool label.
+
+See [`examples/monitoring`](examples/monitoring/README.md) for a runnable
+sample: question mode configures an LLM API key, asks an Agent questions that
+drive MCP tool calls, and reports both call types with Pull by default or Push
+when selected.
+
+In `push` mode, MCP and Agent use separate
+`/metrics/job/polaris-client/callee_instance_type/{mcp,agent}` paths. Each fixed
+batch carries the v2 version, SDK context ID, batch ID, and UTC completion minute
+headers. `reportVersion: 2` Push requires
+`pushGatewayBatchSemantics: true`, which acknowledges a Polaris Pushgateway
+that deduplicates `(SDKContextID, callee_instance_type, batch_id)` and
+aggregates by completion minute. A standard Pushgateway PUT overwrites its
+group and does not satisfy this contract. The cloud verification relay also
+requires a matching `X-Polaris-Metrics-Accepted-Batch-ID`; a bare HTTP 200 or
+202 is rejected. Ordinary microservice, rate-limit, and circuit-breaker metrics
+keep the v1 instance path.
+
 ## Polaris APIs
 
 The Runtime creates this adapter's local `AgentAPI` and the `polaris-go` `SkillAPI`
@@ -468,11 +529,17 @@ New -> Prepare -> Serve -> stop serving -> Runtime.Close
 
 ## Development
 
-Core is pinned to the `polaris-go` main snapshot
-`v1.7.3-0.20261118135400-4fe9e1e0aca7`.
-The generic naming adapter is pinned to the `go-naming-polarismesh` main snapshot
-`trpc-naming-polarismesh v1.0.1-0.20261119025216-6b54006e7aff`. Both use
-fetchable module versions and there are no filesystem replacements.
+The A2A completion observers, polaris-go v2 metrics, and MCP request method
+context are available from the merged upstream versions in `require`, so no
+remote `replace` directives are needed. Applications consuming this branch use
+the same official module versions. To test unpublished fixes together, use a
+local `go.work` with the adapter under `use` and workspace `replace` directives
+for the dependency checkouts, or use a copy of the adapter's `go.mod` through
+`-modfile` with the same local overrides. Run those builds with the matching v2
+gateway.
+
+The generic naming adapter is pinned to `trpc-naming-polarismesh v1.1.0`. There
+are no filesystem replacements.
 
 ```bash
 go test -race -count=1 ./...
@@ -491,16 +558,23 @@ a real Agent Runner, and a real Polaris AI Registry.
 | [examples/mcp](examples/mcp) | MCP metadata, Service Contract, discovery, and tool calls | Yes |
 | [examples/skill](examples/skill) | Skill publish, install, repository assembly, and `skill_load` | Yes |
 | [examples/a2a-agentcard](examples/a2a-agentcard) | Registered Agent A calls two versioned Agent B instances | No |
+| [examples/monitoring](examples/monitoring) | A2A and MCP call metrics from deterministic replay or an LLM Agent answering questions with MCP tools; Pull by default, Push optional | Optional |
 
-The A2A, MCP, and Skill examples require an OpenAI-compatible model endpoint.
+The A2A, MCP, and Skill examples, and the monitoring question mode, require an
+OpenAI-compatible model endpoint. Deterministic monitoring replay needs no LLM
+key.
 Every example requires a Polaris host at runtime.
-Each example has a `cleanup.sh` with `--dry-run`, `--force`, and
-`--delete-service` support.
+Provider examples and `examples/monitoring` have a `cleanup.sh` with `--dry-run`,
+`--force`, and `--delete-service` support. The monitoring question mode
+registers an `AI_AGENT` service; deterministic replay registers no resources.
 The `a2a-agentcard` provider defaults to the Polaris AI Registry AgentCard
 1.0/0.3 multi-protocol enhancement; explicit `-role agent-a|agent-b` selects
 the multi-version flow.
 
 ## Full Integration Tests
+
+The [monitoring suite](integration/monitoring/test.md) runs on loopback:
+Pull checks the metrics, and Push checks that the receiver accepts the request.
 
 `integration/` contains focused real-service suites for A2A, MCP, Skill, and
 the registered `a2a-agentcard` flow. They use deterministic or scripted
