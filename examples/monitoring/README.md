@@ -130,10 +130,9 @@ completion minute headers. `-pushgateway-address` overrides the environment
 variable. `-config path/to/file.yaml` loads an explicit SDK configuration
 (`pull.yaml` or `push.yaml` in this directory) and overrides `-mode`.
 
-Push v2 sets `pushGatewayBatchSemantics: true`. Use only a Polaris
-Pushgateway that deduplicates batches and aggregates by completion minute. A
-standard Pushgateway does not satisfy this contract, even when it returns HTTP
-200 or 202.
+The SDK treats HTTP 200 or 202 as acceptance. Durable persistence,
+cross-replica deduplication, and Barad aggregation remain gateway-side
+responsibilities.
 
 ## Deterministic Replay Mode
 

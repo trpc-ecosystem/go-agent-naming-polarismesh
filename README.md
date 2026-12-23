@@ -300,11 +300,13 @@ tag. This branch requires the official Polaris SDK revision with Agent discovery
 (polarismesh/polaris-go#301) and call monitoring (polarismesh/polaris-go#302).
 It also pins the A2A client revision that provides the call completion callback.
 
-The Polaris SDK and the A2A v0.2.x and v2 call completion observers are
-available from their official modules. Consumers require those revisions
-directly; no main-module `replace` directives are needed.
+The Polaris SDK change that removes the v2 Push batch-semantics switch is
+tracked by polarismesh/polaris-go#306. Until that PR merges, this branch pins
+the fork revision through a temporary `replace`; the A2A v0.2.x and v2 call
+completion observers remain official module revisions.
 
 ```go
+replace github.com/polarismesh/polaris-go => github.com/peerless1024/polaris-go v0.0.0-20261223124412-6a07c8e6801f
 require github.com/polarismesh/polaris-go v1.8.1-0.20261218025301-613b84bd24c4
 require trpc.group/trpc-go/trpc-a2a-go v0.2.6-0.20261222072737-6fc6f4694d08
 require trpc.group/trpc-go/trpc-a2a-go/v2 v2.0.0-alpha.3.0.20261222072755-7b424481427c
@@ -476,14 +478,10 @@ when selected.
 In `push` mode, MCP and Agent use separate
 `/metrics/job/polaris-client/callee_instance_type/{mcp,agent}` paths. Each fixed
 batch carries the v2 version, SDK context ID, batch ID, and UTC completion minute
-headers. `reportVersion: 2` Push requires
-`pushGatewayBatchSemantics: true`, which acknowledges a Polaris Pushgateway
-that deduplicates `(SDKContextID, callee_instance_type, batch_id)` and
-aggregates by completion minute. A standard Pushgateway PUT overwrites its
-group and does not satisfy this contract. The cloud verification relay also
-requires a matching `X-Polaris-Metrics-Accepted-Batch-ID`; a bare HTTP 200 or
-202 is rejected. Ordinary microservice, rate-limit, and circuit-breaker metrics
-keep the v1 instance path.
+headers. The SDK treats HTTP 200 or 202 as acceptance. Durable persistence,
+cross-replica deduplication, and Barad aggregation remain gateway-side
+responsibilities. Ordinary microservice, rate-limit, and circuit-breaker
+metrics keep the v1 instance path.
 
 ## Polaris APIs
 
@@ -529,14 +527,12 @@ New -> Prepare -> Serve -> stop serving -> Runtime.Close
 
 ## Development
 
-The A2A completion observers, polaris-go v2 metrics, and MCP request method
-context are available from the merged upstream versions in `require`, so no
-remote `replace` directives are needed. Applications consuming this branch use
-the same official module versions. To test unpublished fixes together, use a
-local `go.work` with the adapter under `use` and workspace `replace` directives
-for the dependency checkouts, or use a copy of the adapter's `go.mod` through
-`-modfile` with the same local overrides. Run those builds with the matching v2
-gateway.
+The A2A completion observers and MCP request method context are available from
+the merged upstream versions in `require`. The polaris-go v2 Push compatibility
+fix is temporarily pinned to the fork revision above until
+polarismesh/polaris-go#306 merges. Applications consuming this branch should
+use the same temporary `replace`; after #306 merges, update the dependency and
+remove it. Run those builds with the matching v2 gateway.
 
 The generic naming adapter is pinned to `trpc-naming-polarismesh v1.1.0`. There
 are no filesystem replacements.

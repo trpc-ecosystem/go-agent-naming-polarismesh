@@ -2,6 +2,8 @@ module trpc.group/trpc-go/trpc-agent-naming-polarismesh
 
 go 1.21
 
+replace github.com/polarismesh/polaris-go => github.com/peerless1024/polaris-go v0.0.0-20261223124412-6a07c8e6801f
+
 require (
 	github.com/google/uuid v1.6.0
 	github.com/mohae/deepcopy v0.0.0-20170929034955-c48cc78d4826

@@ -88,3 +88,5 @@ require (
 )
 
 replace trpc.group/trpc-go/trpc-agent-naming-polarismesh => ../..
+
+replace github.com/polarismesh/polaris-go => github.com/peerless1024/polaris-go v0.0.0-20261223124412-6a07c8e6801f

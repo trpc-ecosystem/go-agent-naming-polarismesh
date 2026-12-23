@@ -822,7 +822,6 @@ global:
       prometheus:
         type: push
         reportVersion: 2
-        pushGatewayBatchSemantics: true
         address: "\${POLARIS_PUSHGATEWAY_ADDRESS}"
         interval: ${METRICS_INTERVAL}
 EOF
@@ -1182,12 +1181,10 @@ poll_push_acceptance() {
             if {
                 jq -e '.callee_instance_type == "agent" and
                     (.gateway_status == 200 or .gateway_status == 202) and
-                    .sdk_context_id != "" and .batch_id != "" and
-                    .gateway_receipt == .batch_id' "${agent_file}" &&
+                    .sdk_context_id != "" and .batch_id != ""' "${agent_file}" &&
                     jq -e '.callee_instance_type == "mcp" and
                     (.gateway_status == 200 or .gateway_status == 202) and
-                    .sdk_context_id != "" and .batch_id != "" and
-                    .gateway_receipt == .batch_id' "${mcp_file}"
+                    .sdk_context_id != "" and .batch_id != ""' "${mcp_file}"
             } > "${last_error}" 2>&1; then
                 log_ok "Pushgateway accepted Agent and MCP batches"
                 return 0

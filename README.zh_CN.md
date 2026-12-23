@@ -270,10 +270,12 @@ coordinator := llmagent.New(
 官方 Polaris SDK 同时包含 Agent 发现（polarismesh/polaris-go#301）和调用监控
 （polarismesh/polaris-go#302），固定的 A2A 客户端版本提供调用完成回调。
 
-Polaris SDK 以及 A2A 0.2.x、v2 调用完成观测均已进入官方模块，下游直接
-`require` 对应版本，无需主模块 `replace`。
+移除 v2 Push 批次语义开关的 Polaris SDK 改动由
+polarismesh/polaris-go#306 跟踪。在该 PR 合并前，本分支通过临时 `replace`
+固定 fork 提交；A2A 0.2.x、v2 调用完成观测仍使用官方模块版本。
 
 ```go
+replace github.com/polarismesh/polaris-go => github.com/peerless1024/polaris-go v0.0.0-20261223124412-6a07c8e6801f
 require github.com/polarismesh/polaris-go v1.8.1-0.20261218025301-613b84bd24c4
 require trpc.group/trpc-go/trpc-a2a-go v0.2.6-0.20261222072737-6fc6f4694d08
 require trpc.group/trpc-go/trpc-a2a-go/v2 v2.0.0-alpha.3.0.20261222072755-7b424481427c
@@ -413,12 +415,9 @@ SDKContext。各自的 `Close` 最多等一秒发送已接受的样本，超时�
 
 Push 模式下 MCP 和 Agent 分别使用
 `/metrics/job/polaris-client/callee_instance_type/{mcp,agent}` 路径。每个固定批次
-携带 v2 版本、SDKContextID、批次号和 UTC 完成分钟请求头。`reportVersion: 2` 的
-Push 必须配置 `pushGatewayBatchSemantics: true`，表示接收端会按
-`(SDKContextID, callee_instance_type, batch_id)` 幂等，并按完成分钟聚合。标准
-Pushgateway 的 PUT 会覆盖同分组，不满足该契约。云端验证转发器还要求返回匹配的
-`X-Polaris-Metrics-Accepted-Batch-ID`，只有 HTTP 200 或 202 会被拒绝。普通微服务、
-限流和熔断指标继续使用 v1 实例路径。
+携带 v2 版本、SDKContextID、批次号和 UTC 完成分钟请求头。SDK 将 HTTP 200 或 202
+视为接收成功。持久化、跨副本去重和 Barad 聚合由网关侧负责。普通微服务、限流和
+熔断指标继续使用 v1 实例路径。
 
 ## 北极星 API
 
@@ -457,11 +456,11 @@ New -> Prepare -> Serve -> 停止服务 -> Runtime.Close
 
 ## 开发
 
-A2A 调用完成观测、polaris-go v2 指标和 MCP 请求方法 context 均已包含在 `require`
-指定的官方上游版本中，无需远程 `replace`。下游应用使用本分支时直接依赖相同官方
-版本。联调尚未发布的修复时，在临时 `go.work` 中用 `use` 指定适配器，并对相关
-依赖使用 workspace `replace`，或通过 `-modfile` 使用带相同本地替换的适配器
-`go.mod` 副本。Push 联调需同时使用支持该协议的 v2 网关。
+A2A 调用完成观测和 MCP 请求方法 context 包含在 `require` 指定的官方上游版本中。
+polaris-go v2 Push 兼容性修复在 polarismesh/polaris-go#306 合并前，通过上方
+临时 `replace` 固定 fork 提交。下游应用测试本分支时需要使用相同的临时
+`replace`；#306 合并后更新依赖并移除该 `replace`。Push 联调需同时使用支持
+该协议的 v2 网关。
 
 通用 naming 适配层固定为 `trpc-naming-polarismesh v1.1.0`，不使用本地路径 replace。
 

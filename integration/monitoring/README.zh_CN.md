@@ -377,9 +377,8 @@ command -v bash curl jq awk cmp ps
 ### 真实网关 Push 的通过条件
 
 脚本用本次运行的独立归属标记创建两个 Polaris 服务，再启动提供方和主调端。
-本机回环转发器把主调端的实际 v2 PUT 转发到目标网关。只有网关返回 HTTP 200 或 202，
-并在 `X-Polaris-Metrics-Accepted-Batch-ID` 中确认原批次号后，才将原始正文和批次
-元数据写到 `push-receipts/`。
+本机回环转发器把主调端的实际 v2 PUT 转发到目标网关。网关返回 HTTP 200 或 202 后，
+将原始正文和批次元数据写到 `push-receipts/`。
 相同批次号只记录一次。原始记录只用于排查，云端脚本不会解析或断言其中的指标正文。
 
 目标网关需提供以下现有分组写入路径。
@@ -389,9 +388,8 @@ PUT /metrics/job/polaris-client/callee_instance_type/agent
 PUT /metrics/job/polaris-client/callee_instance_type/mcp
 ```
 
-网关必须返回 HTTP 200 或 202，并返回匹配的持久批次回执。标准 Pushgateway 的裸
-200/202 会被拒绝。网关开启写鉴权时，通过 `PUSHGATEWAY_TOKEN` 为转发的 PUT 配置
-Bearer Token。
+网关返回 HTTP 200 或 202 即视为接收成功。网关开启写鉴权时，通过
+`PUSHGATEWAY_TOKEN` 为转发的 PUT 配置 Bearer Token。
 
 以下两个接收标记都存在后，云端运行通过：
 
@@ -400,8 +398,8 @@ push-agent.accepted.json
 push-mcp.accepted.json
 ```
 
-标记记录 SDKContextID、批次号、完成分钟、网关状态和匹配的网关回执。云端环境不验证
-Prometheus 正文。
+标记记录 SDKContextID、批次号、完成分钟、网关状态，以及可选的匹配回执。云端环境
+不验证 Prometheus 正文。
 
 指标内容由本地 `go test ./integration/monitoring` 验证。`TestPushCallMetrics`
 会解析实际 Prometheus 文本，核对七项指标、标签、批次头、数值以及 Agent/MCP
@@ -523,9 +521,8 @@ MCP 实例注册真实监听端口和 `mcp-endpoint-path`。
 
 - 云端主机可访问 v2 接口，且网关已连接共享库。
 - SDK 可以无鉴权写入，或已使用鉴权代理。
-- 首个 Push 周期后两个 v2 分组路径返回 HTTP 200 或 202，并返回匹配的
-  `X-Polaris-Metrics-Accepted-Batch-ID`。
-- `push-relay.log` 中没有缺失或不匹配回执的错误。
+- 首个 Push 周期后两个 v2 分组路径返回 HTTP 200 或 202。
+- `push-relay.log` 中没有转发或 HTTP 错误。
 
 ### 在 integration 包里直接跑运行脚本失败
 

@@ -37,11 +37,9 @@ func TestMonitoringExampleConfigs(t *testing.T) {
 				require.Equal(t, "127.0.0.1", prom.IP)
 				require.Equal(t, "28081", prom.PortStr)
 				require.Equal(t, 15*time.Second, prom.Interval)
-				require.False(t, prom.PushGatewayBatchSemantics)
 			} else {
 				require.Equal(t, "http://127.0.0.1:9091", prom.Address)
 				require.Equal(t, 10*time.Second, prom.Interval)
-				require.True(t, prom.PushGatewayBatchSemantics)
 			}
 		})
 	}
@@ -82,7 +80,6 @@ func TestLoadSDKConfigPushMode(t *testing.T) {
 	require.Equal(t, "http://127.0.0.1:9091", prom.Address)
 	require.Equal(t, 10*time.Second, prom.Interval)
 	require.Equal(t, 2, prom.ReportVersion)
-	require.True(t, prom.PushGatewayBatchSemantics)
 	require.True(t, cfg.GetGlobal().GetStatReporter().IsEnable())
 }
 
@@ -119,14 +116,13 @@ func TestConfigFileOverridesMode(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "push", prom.Type)
 	require.Equal(t, "http://127.0.0.1:9091", prom.Address)
-	require.True(t, prom.PushGatewayBatchSemantics)
 	require.True(t, cfg.GetGlobal().GetStatReporter().IsEnable())
 }
 
-func TestValidateReporterRequiresBatchSemanticsForPush(t *testing.T) {
-	require.ErrorContains(t, validateReporter(&polarisprom.Config{
+func TestValidateReporterAcceptsPushWithoutBatchSemantics(t *testing.T) {
+	require.NoError(t, validateReporter(&polarisprom.Config{
 		Type: "push", Address: "http://127.0.0.1:9091", ReportVersion: 2,
-	}), "pushGatewayBatchSemantics=true")
+	}))
 }
 
 func TestIsChatMode(t *testing.T) {
