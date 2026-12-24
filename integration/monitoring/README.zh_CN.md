@@ -247,13 +247,16 @@ upstream_rq_min_timeout
 | 包 | 打包命令 | 产物 | 入口 | 验证内容 |
 | --- | --- | --- | --- | --- |
 | 监控专用包 | `./integration/monitoring/build-materials.sh --target linux/amd64` | `integration/monitoring/.build/dist/go-agent-naming-monitoring-linux-amd64.zip` | `run-local-pull.sh`、`run-cloud-push.sh` | 真实 Polaris 的 Pull 指标内容；真实网关是否接收 v2 批次 |
-| 仓库级 integration 包 | `./integration/build-materials.sh --target=linux/amd64`，或 `make -C integration package TARGET=linux/amd64` | `integration/dist/go-agent-naming-integration-linux-amd64-bin.zip` | `integration/verify_all.sh` | 自包含监控回归 `monitoring.test`；真实 Polaris 的全套套件 |
+| 仓库级 integration 包 | `./integration/build-materials.sh --target=linux/amd64`，或 `make -C integration package TARGET=linux/amd64` | `integration/dist/go-agent-naming-integration-linux-amd64-bin.zip` | `integration/verify_all.sh` | 真实 Polaris 全套套件、`monitoring.test` 回归，以及真实监控验证（默认 Push，可选 Pull/none） |
 
-integration 包只带 `integration/bin/<os>-<arch>/` 下的测试二进制和 AgentCard
-provider/client，不带监控运行器需要的 `agent-provider`、`mcp-server`、
-`monitoring-caller`、`scenario-endpoints`、`scenario-caller` 和 `push-relay`。
-在它里面直接执行 `run-cloud-push.sh` 会因为找不到二进制失败，真实运行请使用监控
-专用包。integration 包的完整说明见 [上级目录 README](../README.zh_CN.md)。
+integration 包会在 `integration/bin/<os>-<arch>/` 下包含测试二进制、监控二进制
+（`agent-provider`、`mcp-server`、`monitoring-caller`、`scenario-endpoints`、
+`scenario-caller`、`push-relay`）和 AgentCard provider/client。
+`integration/verify_all.sh` 会先运行套件，再执行真实监控验证，默认使用 Push；
+传 `--monitoring-mode=pull` 或 `--monitoring-mode=none` 可改为 Pull 或跳过。
+Push 地址依次取 `--pushgateway-address`、`POLARIS_PUSHGATEWAY_ADDRESS`，最后
+回退到 `http://<POLARIS_SERVER>:9091`。监控专用包仍可用于只在根目录执行监控的
+场景；integration 包说明见 [上级目录 README](../README.zh_CN.md)。
 
 ### 打包监控专用包
 
@@ -324,9 +327,10 @@ command -v bash curl jq awk cmp ps
    bash integration/verify_all.sh --run-id=cloud-verify-01
    ```
 
-   依次执行 a2a、a2a-auto-discovery、mcp、skill、a2a-agentcard、monitoring 和
-   harness。目标北极星需支持 Agent 服务发现。脚本核对包的目标平台，并将汇总日志
-   写入 `integration/.logs/<run-id>.log`。
+   依次执行 a2a、a2a-auto-discovery、mcp、skill、a2a-agentcard、a2a-v0、
+   monitoring 和 harness，随后执行真实监控验证（默认调用
+   `run-cloud-push.sh`）。目标北极星需支持 Agent 服务发现。脚本核对包的目标
+   平台，并将汇总日志写入 `integration/.logs/<run-id>.log`。
 
 3. **真实 Pull 指标内容**（监控专用包根目录）：
 
@@ -525,12 +529,14 @@ MCP 实例注册真实监听端口和 `mcp-endpoint-path`。
 - 首个 Push 周期后两个 v2 分组路径返回 HTTP 200 或 202。
 - `push-relay.log` 中没有转发或 HTTP 错误。
 
-### 在 integration 包里直接跑运行脚本失败
+### 运行脚本找不到监控二进制
 
-integration 包不带监控运行器的二进制。`run-local-pull.sh` 和 `run-cloud-push.sh`
-依次查找 `--bin-dir`、`integration/monitoring/bin` 和
-`integration/monitoring/.build/bin`，都没有时用 Go 构建；云端没有 Go 就会失败。
-真实运行请使用监控专用包。
+integration 包和监控专用包都会包含监控二进制；源码目录需要先执行
+`make -C integration build` 或 `make -C integration build-monitoring`。
+`run-local-pull.sh` 和 `run-cloud-push.sh` 依次查找 `--bin-dir`、
+`integration/monitoring/bin`、`integration/bin/<os>-<arch>` 和
+`integration/monitoring/.build/bin`，都没有时用 Go 构建。云端没有 Go 时，
+请使用目标平台匹配的物料包或传入 `--bin-dir`。
 
 ## 相关文档
 

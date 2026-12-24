@@ -19,6 +19,7 @@ help:
 	@printf '%s\n' \
 		'Usage:' \
 		'  make -C integration build [TARGET=linux/amd64]' \
+		'  make -C integration build-monitoring [TARGET=linux/amd64]' \
 		'  make -C integration build-auto-discovery [TARGET=linux/amd64]' \
 		'  make -C integration package [TARGET=linux/amd64]' \
 		'  make -C integration verify [TARGET=linux/amd64] POLARIS_SERVER=host' \
@@ -48,6 +49,23 @@ build: clean-bin
 		-trimpath -ldflags="$(LDFLAGS)" -o "$(BIN_DIR)/agentcard-provider" ./examples/a2a-agentcard/provider
 	cd "$(ROOT_DIR)" && $(BUILD_ENV) $(GO) build -mod=readonly \
 		-trimpath -ldflags="$(LDFLAGS)" -o "$(BIN_DIR)/agentcard-client" ./examples/a2a-agentcard/client
+	$(MAKE) build-monitoring
+
+.PHONY: build-monitoring
+build-monitoring:
+	mkdir -p "$(BIN_DIR)"
+	cd "$(ROOT_DIR)" && $(BUILD_ENV) $(GO) build -mod=readonly \
+		-trimpath -ldflags="$(LDFLAGS)" -o "$(BIN_DIR)/agent-provider" ./examples/a2a-agentcard/provider
+	cd "$(ROOT_DIR)" && $(BUILD_ENV) $(GO) build -mod=readonly \
+		-trimpath -ldflags="$(LDFLAGS)" -o "$(BIN_DIR)/mcp-server" ./examples/mcp/server
+	cd "$(ROOT_DIR)" && $(BUILD_ENV) $(GO) build -mod=readonly \
+		-trimpath -ldflags="$(LDFLAGS)" -o "$(BIN_DIR)/monitoring-caller" ./examples/monitoring
+	cd "$(ROOT_DIR)" && $(BUILD_ENV) $(GO) build -mod=readonly \
+		-trimpath -ldflags="$(LDFLAGS)" -o "$(BIN_DIR)/scenario-endpoints" ./integration/monitoring/cmd/scenario-endpoints
+	cd "$(ROOT_DIR)" && $(BUILD_ENV) $(GO) build -mod=readonly \
+		-trimpath -ldflags="$(LDFLAGS)" -o "$(BIN_DIR)/scenario-caller" ./integration/monitoring/cmd/scenario-caller
+	cd "$(ROOT_DIR)" && $(BUILD_ENV) $(GO) build -mod=readonly \
+		-trimpath -ldflags="$(LDFLAGS)" -o "$(BIN_DIR)/push-relay" ./integration/monitoring/cmd/push-relay
 
 .PHONY: build-auto-discovery
 build-auto-discovery:

@@ -57,6 +57,10 @@ Environment variables:
 | `POLARIS_E2E_NAMESPACE` | Test namespace | `go-agent-naming-e2e` |
 | `POLARIS_E2E_RUN_ID` | Run identifier | timestamp + random suffix |
 | `POLARIS_E2E_TIMEOUT` | Per-operation timeout | `30s` |
+| `POLARIS_PUSHGATEWAY_ADDRESS` | Pushgateway origin for push monitoring | `http://<POLARIS_SERVER>:9091` |
+| `PUSHGATEWAY_TOKEN` | Optional Pushgateway bearer token | empty |
+| `POLARIS_MONITORING_MODE` | Monitoring check: `push`, `pull`, or `none` | `push` |
+| `POLARIS_MONITORING_SCENARIO` | Monitoring scenario: `success` or `mixed` | `success` |
 
 Polaris authentication is disabled by default. Leave all token variables
 unset for such deployments. Set `POLARIS_TOKEN` only when the target server
@@ -71,7 +75,7 @@ Run the local monitoring suite without a server:
 go test -race -count=1 -v ./integration/monitoring
 ```
 
-Build every integration suite and AgentCard example before running:
+Build every integration suite, AgentCard example, and monitoring binary before running:
 
 ```bash
 make -C integration build
@@ -87,6 +91,12 @@ binary and does not require Go.
 export POLARIS_SERVER=your-polaris-host
 bash integration/verify_all.sh
 ```
+
+`verify_all.sh` runs the integration suites and then real monitoring
+verification. Monitoring defaults to Push against
+`http://$POLARIS_SERVER:9091`; override the gateway with
+`--pushgateway-address`/`POLARIS_PUSHGATEWAY_ADDRESS`, choose Pull with
+`--monitoring-mode=pull`, or skip it with `--monitoring-mode=none`.
 
 Run one suite:
 
@@ -156,6 +166,9 @@ make -C integration build
 | `--run-id=id` | Sets `POLARIS_E2E_RUN_ID` |
 | `--timeout=30s` | Sets per-operation timeout |
 | `--bin-dir=DIR` | Uses a specific prebuilt binary directory |
+| `--monitoring-mode=push|pull|none` | Monitoring verification; default `push` |
+| `--monitoring-scenario=success|mixed` | Monitoring scenario; default `success` |
+| `--pushgateway-address=URL` | Pushgateway origin for push monitoring; default `POLARIS_PUSHGATEWAY_ADDRESS` or `http://<server>:9091` |
 | `-v` | Verbose test output |
 
 ## Cloud Package
@@ -175,9 +188,11 @@ The binary package is
 `integration/dist/go-agent-naming-integration-linux-amd64-bin-<YYYYMMDD-HHMMSS>.zip`
 (for example `go-agent-naming-integration-linux-amd64-bin-20261222-114300.zip`).
 The build timestamp keeps repeated builds from overwriting earlier archives.
-It contains all integration test executables and the AgentCard provider/client
-examples, so the cloud machine does not need Go. The target OS/architecture
-must match the cloud machine. Binaries are statically built with `CGO_ENABLED=0`.
+It contains all integration test executables, the monitoring binaries
+(`agent-provider`, `mcp-server`, `monitoring-caller`, `scenario-endpoints`,
+`scenario-caller`, `push-relay`), and the AgentCard provider/client examples, so
+the cloud machine does not need Go. The target OS/architecture must match the
+cloud machine. Binaries are statically built with `CGO_ENABLED=0`.
 
 The package contains the integration tree, `PACKAGE-INFO.txt`, `Makefile`, and
 these cloud entrypoints:
@@ -192,6 +207,12 @@ It also contains `a2a-auto-discovery.test`, compiled with
 `integration,polaris_agent_discovery` and the `polaris-go` revision pinned in
 `go.mod`.
 
+`integration/verify_all.sh` runs the suites and then real monitoring
+verification, defaulting to Push. Pass `--monitoring-mode=pull` for Pull or
+`--monitoring-mode=none` to skip monitoring. Push uses
+`--pushgateway-address`, then `POLARIS_PUSHGATEWAY_ADDRESS`, then the default
+`http://<POLARIS_SERVER>:9091`.
+
 The cloud machine needs `bash`, `curl`, `jq`, and `unzip`, plus network access
 to Polaris. It does not need Go.
 
@@ -201,7 +222,13 @@ After cloud-side unpacking, use the existing entrypoints:
 unzip go-agent-naming-integration-linux-amd64-bin-20261222-114300.zip  # use your build timestamp
 cd go-agent-naming-integration
 export POLARIS_SERVER=your-polaris-host
+# Optional when the Pushgateway is not on http://$POLARIS_SERVER:9091:
+export POLARIS_PUSHGATEWAY_ADDRESS=http://your-pushgateway:9091
 bash integration/verify_all.sh --run-id=cloud-verify-01
+
+# Monitoring mode examples:
+bash integration/verify_all.sh --run-id=cloud-verify-pull --monitoring-mode=pull
+bash integration/verify_all.sh --run-id=cloud-suites-only --monitoring-mode=none
 
 # Real polaris-go AgentDiscoveryAPI validation:
 bash integration/verify_auto_discovery.sh \
@@ -232,6 +259,10 @@ process's stdout/stderr and Polaris SDK logs, while `polaris/` contains its
 persisted LocalCache data. Independent AgentCard subtests also get separate
 case directories. Child processes use a unique directory below that case's
 `processes/` directory, with their own `log/` and `polaris/` directories.
+After the suites it runs real monitoring verification via
+`integration/monitoring/run-cloud-push.sh` by default (or
+`run-local-pull.sh` for `--monitoring-mode=pull`), with monitoring logs under
+`integration/.logs/<run-id>-push` or `<run-id>-pull`.
 
 Aggregate verification routes
 `TestA2AAutoDiscoverySearchInvalidationAndInvocation` to

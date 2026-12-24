@@ -8,6 +8,9 @@ RUN_ID="${POLARIS_E2E_RUN_ID:-}"
 LOG_DIR="${POLARIS_E2E_LOG_DIR:-${ROOT_DIR}/integration/.logs}"
 BIN_DIR="${POLARIS_E2E_BIN_DIR:-}"
 VERBOSE=false
+MONITORING_MODE="${POLARIS_MONITORING_MODE:-push}"
+MONITORING_SCENARIO="${POLARIS_MONITORING_SCENARIO:-success}"
+PUSHGATEWAY_ADDRESS="${POLARIS_PUSHGATEWAY_ADDRESS:-}"
 
 usage() {
     cat <<'EOF'
@@ -20,6 +23,13 @@ Options:
   --run-id=id         Run identifier
   --timeout=30s       Per-operation timeout
   --bin-dir=DIR       Prebuilt integration binaries
+  --monitoring-mode=MODE
+                      Monitoring check: push (default), pull, or none
+  --monitoring-scenario=S
+                      Monitoring scenario: success (default) or mixed
+  --pushgateway-address=URL
+                      Pushgateway origin for push monitoring
+                      (default: POLARIS_PUSHGATEWAY_ADDRESS or http://<server>:9091)
   -v                  Verbose test output
   -h, --help          Show this help
 EOF
@@ -43,6 +53,15 @@ for arg in "$@"; do
         --bin-dir=*)
             BIN_DIR="${arg#*=}"
             ;;
+        --monitoring-mode=*)
+            MONITORING_MODE="${arg#*=}"
+            ;;
+        --monitoring-scenario=*)
+            MONITORING_SCENARIO="${arg#*=}"
+            ;;
+        --pushgateway-address=*)
+            PUSHGATEWAY_ADDRESS="${arg#*=}"
+            ;;
         -v|--verbose)
             VERBOSE=true
             ;;
@@ -60,6 +79,34 @@ done
 
 if [[ -z "${SERVER}" ]]; then
     printf 'POLARIS_SERVER or --server is required\n' >&2
+    exit 2
+fi
+case "${MONITORING_MODE}" in
+    push|pull|none) ;;
+    *)
+        printf 'invalid monitoring mode: %s (use push, pull, or none)\n' \
+            "${MONITORING_MODE}" >&2
+        exit 2
+        ;;
+esac
+if [[ "${MONITORING_MODE}" != "none" ]]; then
+    case "${MONITORING_SCENARIO}" in
+        success|mixed) ;;
+        *)
+            printf 'invalid monitoring scenario: %s (use success or mixed)\n' \
+                "${MONITORING_SCENARIO}" >&2
+            exit 2
+            ;;
+    esac
+fi
+if [[ "${MONITORING_MODE}" == "push" && -z "${PUSHGATEWAY_ADDRESS}" ]]; then
+    PUSHGATEWAY_ADDRESS="http://${SERVER}:9091"
+fi
+if [[ "${MONITORING_MODE}" == "push" &&
+    "${PUSHGATEWAY_ADDRESS}" != http://* &&
+    "${PUSHGATEWAY_ADDRESS}" != https://* ]]; then
+    printf 'pushgateway address must start with http:// or https://: %s\n' \
+        "${PUSHGATEWAY_ADDRESS}" >&2
     exit 2
 fi
 
@@ -114,6 +161,28 @@ for binary in a2a.test a2a-auto-discovery.test mcp.test skill.test \
         exit 2
     }
 done
+if [[ "${MONITORING_MODE}" != "none" ]]; then
+    for binary in agent-provider mcp-server monitoring-caller; do
+        [[ -x "${BIN_DIR}/${binary}" ]] || {
+            printf 'binary not found or not executable: %s\n' "${BIN_DIR}/${binary}" >&2
+            exit 2
+        }
+    done
+    if [[ "${MONITORING_SCENARIO}" == "mixed" ]]; then
+        for binary in scenario-endpoints scenario-caller; do
+            [[ -x "${BIN_DIR}/${binary}" ]] || {
+                printf 'binary not found or not executable: %s\n' "${BIN_DIR}/${binary}" >&2
+                exit 2
+            }
+        done
+    fi
+    if [[ "${MONITORING_MODE}" == "push" ]]; then
+        [[ -x "${BIN_DIR}/push-relay" ]] || {
+            printf 'binary not found or not executable: %s\n' "${BIN_DIR}/push-relay" >&2
+            exit 2
+        }
+    fi
+fi
 export POLARIS_E2E_BIN_DIR="${BIN_DIR}"
 export POLARIS_E2E_AGENTCARD_PROVIDER_BIN="${BIN_DIR}/agentcard-provider"
 export POLARIS_E2E_AGENTCARD_CLIENT_BIN="${BIN_DIR}/agentcard-client"
@@ -219,6 +288,34 @@ fi
     if [[ "${sdk_discovery_ran}" != "true" ]]; then
         printf '[verify] FAIL suite=a2a-auto-discovery SDK-backed discovery case was not run\n' >&2
         status=1
+    fi
+    if [[ "${MONITORING_MODE}" != "none" ]]; then
+        monitoring_script="${ROOT_DIR}/integration/monitoring/run-cloud-push.sh"
+        if [[ "${MONITORING_MODE}" == "pull" ]]; then
+            monitoring_script="${ROOT_DIR}/integration/monitoring/run-local-pull.sh"
+        fi
+        if [[ ! -x "${monitoring_script}" ]]; then
+            printf '[verify] FAIL monitoring script not found: %s\n' \
+                "${monitoring_script}" >&2
+            status=1
+        else
+            printf '[verify] monitoring mode=%s scenario=%s\n' \
+                "${MONITORING_MODE}" "${MONITORING_SCENARIO}"
+            monitoring_args=(
+                --polaris-server "${SERVER}"
+                --polaris-grpc-port "${POLARIS_GRPC_PORT:-8091}"
+                --polaris-http-port "${POLARIS_HTTP_PORT:-8090}"
+                --namespace "${POLARIS_E2E_NAMESPACE:-go-agent-naming-e2e}"
+                --run-id "${RUN_ID}"
+                --scenario "${MONITORING_SCENARIO}"
+                --bin-dir "${BIN_DIR}"
+                --log-dir "${LOG_DIR}"
+            )
+            if [[ "${MONITORING_MODE}" == "push" ]]; then
+                monitoring_args+=(--pushgateway-address "${PUSHGATEWAY_ADDRESS}")
+            fi
+            "${monitoring_script}" "${monitoring_args[@]}" || status=1
+        fi
     fi
     exit "${status}"
 } 2>&1 | tee "${LOG_FILE}"

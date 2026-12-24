@@ -264,14 +264,18 @@ For each real example call:
 | Bundle | Build command | Output | Entrypoint | What it verifies |
 | --- | --- | --- | --- | --- |
 | Monitoring bundle | `./integration/monitoring/build-materials.sh --target linux/amd64` | `integration/monitoring/.build/dist/go-agent-naming-monitoring-linux-amd64.zip` | `run-local-pull.sh`, `run-cloud-push.sh` | Pull metric content against real Polaris; whether a real gateway accepts v2 batches |
-| Repository integration bundle | `./integration/build-materials.sh --target=linux/amd64`, or `make -C integration package TARGET=linux/amd64` | `integration/dist/go-agent-naming-integration-linux-amd64-bin.zip` | `integration/verify_all.sh` | Self-contained monitoring regression `monitoring.test`; the full suite set against real Polaris |
+| Repository integration bundle | `./integration/build-materials.sh --target=linux/amd64`, or `make -C integration package TARGET=linux/amd64` | `integration/dist/go-agent-naming-integration-linux-amd64-bin.zip` | `integration/verify_all.sh` | Suites against real Polaris, `monitoring.test` regression, and real monitoring verification (Push by default; Pull/none optional) |
 
-The integration bundle only carries the test binaries and AgentCard
-provider/client under `integration/bin/<os>-<arch>/`. It does not contain
-`agent-provider`, `mcp-server`, `monitoring-caller`, `scenario-endpoints`,
-`scenario-caller`, or `push-relay`, so running `run-cloud-push.sh` from it
-fails with a missing binary. Use the monitoring bundle for real runs. The
-integration bundle is documented in the [parent README](../README.md).
+The integration bundle carries the test binaries, monitoring binaries
+(`agent-provider`, `mcp-server`, `monitoring-caller`, `scenario-endpoints`,
+`scenario-caller`, `push-relay`), and AgentCard provider/client under
+`integration/bin/<os>-<arch>/`. `integration/verify_all.sh` runs the suites and
+then real monitoring verification, defaulting to Push. Use
+`--monitoring-mode=pull` or `--monitoring-mode=none` to change that behavior;
+Push uses `--pushgateway-address`, then `POLARIS_PUSHGATEWAY_ADDRESS`, then
+`http://<POLARIS_SERVER>:9091`. The monitoring-only bundle remains available for
+focused monitoring runs at its root. The integration bundle is documented in
+the [parent README](../README.md).
 
 ### Building the Monitoring Bundle
 
@@ -346,10 +350,11 @@ The cloud host does not need a Go toolchain.
    bash integration/verify_all.sh --run-id=cloud-verify-01
    ```
 
-   Runs a2a, a2a-auto-discovery, mcp, skill, a2a-agentcard, monitoring, and
-   harness in order. The Polaris server must support Agent discovery. The
-   runner checks the package target and writes the aggregate log to
-   `integration/.logs/<run-id>.log`.
+   Runs a2a, a2a-auto-discovery, mcp, skill, a2a-agentcard, a2a-v0, monitoring,
+   and harness in order, then runs real monitoring verification
+   (`run-cloud-push.sh` by default). The Polaris server must support Agent
+   discovery. The runner checks the package target and writes the aggregate log
+   to `integration/.logs/<run-id>.log`.
 
 3. **Real pull metric content** (monitoring bundle root):
 
@@ -570,13 +575,15 @@ Confirm:
 - The two v2 group paths return HTTP 200 or 202 after the first push interval.
 - Inspect `push-relay.log` for forwarding and HTTP errors.
 
-### Runner scripts fail inside the integration bundle
+### Runner scripts cannot find monitoring binaries
 
-The integration bundle does not contain the monitoring runner binaries.
-`run-local-pull.sh` and `run-cloud-push.sh` look for `--bin-dir`,
-`integration/monitoring/bin`, and `integration/monitoring/.build/bin` in that
-order, and build with Go when none exists. That fails on a cloud host without
-Go. Use the monitoring bundle for real runs.
+The integration and monitoring bundles include the monitoring binaries, but a
+source checkout must first run `make -C integration build` or
+`make -C integration build-monitoring`. `run-local-pull.sh` and
+`run-cloud-push.sh` look for `--bin-dir`, `integration/monitoring/bin`,
+`integration/bin/<os>-<arch>`, and `integration/monitoring/.build/bin`, and
+build with Go when none exists. On a cloud host without Go, use a matching
+platform bundle or pass `--bin-dir`.
 
 ## Related Documentation
 
