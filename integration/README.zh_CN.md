@@ -19,6 +19,7 @@
 
 每个套件都说明拉起的进程、注册的服务、调用关系和验证方式：
 
+- [test.md](./test.md)（云端部署、全部用例清单与通过标准）
 - [a2a/test.zh_CN.md](./a2a/test.zh_CN.md)
 - [mcp/test.zh_CN.md](./mcp/test.zh_CN.md)
 - [skill/test.zh_CN.md](./skill/test.zh_CN.md)

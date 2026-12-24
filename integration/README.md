@@ -21,6 +21,7 @@ remote Polaris deployment.
 Each suite documents its processes, registered services, call relationships,
 and verification method:
 
+- [test.md](./test.md) (cloud deployment, full case catalog, and pass criteria)
 - [a2a/test.md](./a2a/test.md)
 - [mcp/test.md](./mcp/test.md)
 - [skill/test.md](./skill/test.md)
