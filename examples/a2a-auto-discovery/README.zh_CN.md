@@ -15,15 +15,14 @@ AgentCard 用于 A2A 调用。
 真实 Polaris 目录集成放在 `polaris_agent_discovery` 构建标签后。根模块
 `go.mod` 依赖 `github.com/polarismesh/polaris-go v1.8.1-0.20261218025301-613b84bd24c4`，
 该版本包含 polarismesh/polaris-go#301，并暴露
-`NewAgentDiscoveryAPIByContext` 和 `model.WithAgentDiscoveryToken`。本分支为
-polarismesh/polaris-go#306 临时将其替换为
-`github.com/peerless1024/polaris-go v0.0.0-20261223124412-6a07c8e6801f`。
+`NewAgentDiscoveryAPIByContext` 和 `model.WithAgentDiscoveryToken`。本示例只需要
+该官方版本；根模块为 polarismesh/polaris-go#306 的 v2 Push 兼容性临时替换该依赖，
+但 `integration/downstream-consumer` 不会继承该替换，继续验证直接依赖官方模块。
 
 下游启用 `polaris_agent_discovery` 时，必须依赖该官方版本或包含
 polarismesh/polaris-go#301 的更新版本：
 
 ```go
-replace github.com/polarismesh/polaris-go => github.com/peerless1024/polaris-go v0.0.0-20261223124412-6a07c8e6801f
 require github.com/polarismesh/polaris-go v1.8.1-0.20261218025301-613b84bd24c4
 ```
 

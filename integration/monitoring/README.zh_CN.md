@@ -96,7 +96,8 @@ upstream_rq_min_timeout 20
 
 - `bash`、`curl`、`jq`、`awk`、`cmp` 和 `ps`。
 - ZIP 包需要 `unzip`。
-- 可访问 Polaris 和支持 v2 批次幂等、完成分钟聚合的 Polaris Pushgateway。
+- 可访问 Polaris 和接受现有 v2 分组路径并返回 HTTP 200/202 的 Pushgateway。
+  持久化、去重和完成分钟聚合属于网关侧独立验证。
 - 不需要 Go 工具链。
 
 打包机需要：

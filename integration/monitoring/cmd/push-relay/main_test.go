@@ -12,6 +12,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -109,30 +110,35 @@ func TestRelayRejectsMismatchedGatewayReceipt(t *testing.T) {
 }
 
 func TestRelayAcceptsMissingGatewayReceipt(t *testing.T) {
-	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusAccepted)
-	}))
-	defer gateway.Close()
+	for _, status := range []int{http.StatusOK, http.StatusAccepted} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(status)
+			}))
+			defer gateway.Close()
 
-	run := t.TempDir()
-	relay, err := newRelay(gateway.URL, "", run, "integration", "agent", "mcp")
-	require.NoError(t, err)
-	req := httptest.NewRequest(http.MethodPut, groupPath+"mcp", strings.NewReader("body"))
-	req.Header.Set(versionHeader, "2")
-	req.Header.Set(contextHeader, "sdk-test")
-	req.Header.Set(batchHeader, "batch-1")
-	req.Header.Set(minuteHeader, "60")
-	response := httptest.NewRecorder()
-	relay.ServeHTTP(response, req)
-	require.Equal(t, http.StatusAccepted, response.Code)
-	data, err := os.ReadFile(filepath.Join(run, "push-mcp.accepted.json"))
-	require.NoError(t, err)
-	var accepted acceptedBatch
-	require.NoError(t, json.Unmarshal(data, &accepted))
-	require.Equal(t, acceptedBatch{
-		SDKContextID: "sdk-test", BatchID: "batch-1", Minute: 60,
-		InstanceType: "mcp", GatewayStatus: http.StatusAccepted,
-	}, accepted)
+			run := t.TempDir()
+			relay, err := newRelay(gateway.URL, "", run, "integration", "agent", "mcp")
+			require.NoError(t, err)
+			req := httptest.NewRequest(http.MethodPut, groupPath+"mcp", strings.NewReader("body"))
+			req.Header.Set(versionHeader, "2")
+			req.Header.Set(contextHeader, "sdk-test")
+			req.Header.Set(batchHeader, "batch-1")
+			req.Header.Set(minuteHeader, "60")
+			response := httptest.NewRecorder()
+			relay.ServeHTTP(response, req)
+			require.Equal(t, status, response.Code)
+			data, err := os.ReadFile(filepath.Join(run, "push-mcp.accepted.json"))
+			require.NoError(t, err)
+			require.NotContains(t, string(data), "gateway_receipt")
+			var accepted acceptedBatch
+			require.NoError(t, json.Unmarshal(data, &accepted))
+			require.Equal(t, acceptedBatch{
+				SDKContextID: "sdk-test", BatchID: "batch-1", Minute: 60,
+				InstanceType: "mcp", GatewayStatus: status,
+			}, accepted)
+		})
+	}
 }
 
 func TestRelayDoesNotFollowGatewayRedirect(t *testing.T) {

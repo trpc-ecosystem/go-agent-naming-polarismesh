@@ -64,8 +64,9 @@ go run ./examples/mcp/client
 ```
 
 动态发现协调者需要 `polaris_agent_discovery` 构建标签。模块已在 `go.mod`
-中固定经过验证的 `peerless1024/feat/list-agents` SDK 提交，无需本机
-`go.work`：
+中依赖官方 `github.com/polarismesh/polaris-go v1.8.1-0.20261218025301-613b84bd24c4`。
+根模块为 polarismesh/polaris-go#306 提供的临时 fork 替换只用于 v2 Push 监控，
+无需本机 `go.work`：
 
 ```bash
 go run -tags=polaris_agent_discovery ./examples/a2a-auto-discovery/coordinator

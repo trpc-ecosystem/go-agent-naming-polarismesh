@@ -102,8 +102,9 @@ The cloud bundle requires:
 
 - `bash`, `curl`, `jq`, `awk`, `cmp`, and `ps`.
 - `unzip` when the bundle is a ZIP archive.
-- Network access to Polaris and a Polaris Pushgateway with idempotent v2 batch
-  and completion-minute semantics.
+- Network access to Polaris and a Pushgateway that accepts the existing v2
+  group paths with HTTP 200/202. Persistence, deduplication, and
+  completion-minute aggregation remain separate gateway-side checks.
 - No Go toolchain.
 
 The build machine requires:

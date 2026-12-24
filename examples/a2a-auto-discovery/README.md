@@ -19,15 +19,15 @@ The real Polaris catalog integration is behind the
 `github.com/polarismesh/polaris-go v1.8.1-0.20261218025301-613b84bd24c4`,
 which contains polarismesh/polaris-go#301 and exposes
 `NewAgentDiscoveryAPIByContext` and `model.WithAgentDiscoveryToken`. This
-branch temporarily replaces it with
-`github.com/peerless1024/polaris-go v0.0.0-20261223124412-6a07c8e6801f` for
-polarismesh/polaris-go#306.
+example only needs that official revision. The root module temporarily replaces
+it for v2 Push compatibility in polarismesh/polaris-go#306, but
+`integration/downstream-consumer` does not inherit that replacement and
+continues to verify the direct official dependency.
 
 A consumer that enables `polaris_agent_discovery` must require that official
 revision or a newer one containing polarismesh/polaris-go#301:
 
 ```go
-replace github.com/polarismesh/polaris-go => github.com/peerless1024/polaris-go v0.0.0-20261223124412-6a07c8e6801f
 require github.com/polarismesh/polaris-go v1.8.1-0.20261218025301-613b84bd24c4
 ```
 
