@@ -297,30 +297,30 @@ validated AgentCard used for the call.
 
 The real Polaris catalog adapter is behind the `polaris_agent_discovery` build
 tag. This branch requires the official Polaris SDK revision with Agent discovery
-(polarismesh/polaris-go#301) and call monitoring (polarismesh/polaris-go#302).
-It also pins the A2A client revision that provides the call completion callback.
-
-The Polaris SDK change that removes the v2 Push batch-semantics switch is
-tracked by polarismesh/polaris-go#306. Until that PR merges, this branch pins
-the fork revision through a temporary `replace` in the root module. Only
-consumers using v2 Push (`type: push` with `reportVersion: 2`) need the same
-temporary `replace`; Pull or `reportVersion: 1` consumers can keep the official
-revision. The A2A v0.2.x and v2 call completion observers remain official
-module revisions.
+(polarismesh/polaris-go#301), call monitoring (polarismesh/polaris-go#302), Agent
+catalog cache refresh (polarismesh/polaris-go#305), and the v2 Push
+batch-semantics change (polarismesh/polaris-go#306, merged to main). It also
+pins the A2A client revision that provides the call completion callback. The
+root module depends on the official main-branch revision directly without a
+`replace`. Consumers using v2 Push (`type: push` with `reportVersion: 2`) need
+an official version containing #306 or newer.
 
 ```go
-replace github.com/polarismesh/polaris-go => github.com/peerless1024/polaris-go v0.0.0-20261223124412-6a07c8e6801f
-require github.com/polarismesh/polaris-go v1.8.1-0.20261218025301-613b84bd24c4
+require github.com/polarismesh/polaris-go v1.8.1-0.20261225024342-65bb1dc0bee5
 require trpc.group/trpc-go/trpc-a2a-go v0.2.6-0.20261222072737-6fc6f4694d08
 require trpc.group/trpc-go/trpc-a2a-go/v2 v2.0.0-alpha.3.0.20261222072755-7b424481427c
 ```
 
-`integration/downstream-consumer` is a separate module and does not inherit the
-root `replace`. It continues to verify the direct official polaris-go dependency.
-CI builds it with and without the `polaris_agent_discovery` tag.
-Catalog queries accept per-call credentials through
-`WithCatalogToken` on the run context or in a `WithCatalogContext` provider.
-The current `ConsumerAPI.GetInstances` API has no context, so per-caller instance
+`integration/downstream-consumer` is a separate module that also depends
+directly on the same official revision without a `replace`. CI builds it with
+and without the `polaris_agent_discovery` tag.
+The built-in polaris-go Agent catalog authenticates with the SDKContext
+`global.serverConnector.token` and uses the SDK local catalog cache
+(polarismesh/polaris-go#305). `WithCatalogToken` on the run context and
+`WithCatalogContext` remain available for custom catalogs and instance listers;
+a catalog token passed to the built-in SDK catalog must be omitted or match the
+SDKContext token, otherwise it returns `ErrCodeAPIInvalidArgument`. The current
+`ConsumerAPI.GetInstances` API has no context, so per-caller instance
 credentials require a `naming.ContextInstanceLister`; the default lister uses
 the SDKContext token. A context-aware lister reads the effective token with
 `CatalogTokenFromContext`. A server
@@ -531,14 +531,12 @@ New -> Prepare -> Serve -> stop serving -> Runtime.Close
 
 ## Development
 
-The A2A completion observers and MCP request method context are available from
-the merged upstream versions in `require`. The polaris-go v2 Push compatibility
-fix is temporarily pinned to the fork revision above until
-polarismesh/polaris-go#306 merges. Applications consuming this branch need the
-same temporary `replace` only when they use v2 Push. After #306 merges, update
-the require to the new official revision, remove the `replace`, then run
-`go mod tidy` in both the root module and `integration/downstream-consumer`
-and verify `go mod tidy -diff`. Run v2 Push builds with the matching gateway.
+The A2A completion observers, MCP request method context, and the polaris-go v2
+Push compatibility fix (polarismesh/polaris-go#306, merged to main) are all
+available from the official upstream revision in `require`. Neither the root
+module nor `integration/downstream-consumer` uses a `replace`. After changing
+dependencies, run `go mod tidy` in both modules and verify with
+`go mod tidy -diff`. Run v2 Push builds with the matching gateway.
 
 The generic naming adapter is pinned to `trpc-naming-polarismesh v1.1.0`. There
 are no filesystem replacements.

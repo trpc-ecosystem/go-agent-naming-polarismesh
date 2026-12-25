@@ -49,7 +49,7 @@ MCP 和 Agent 两个 v2 批次。路径分别为
 - 接收端返回 HTTP 202 即通过；空请求和退出时的 `DELETE` 都不算批次送达。
 - 本地测试不验证生产网关、Barad、持久幂等、去重保留期或真实留存。
 
-当前测试在 polarismesh/polaris-go#306 合并前，通过
-`github.com/peerless1024/polaris-go v0.0.0-20261223124412-6a07c8e6801f` 固定
-该次 polaris-go 改动。
+当前测试依赖 `go.mod` 中固定的官方 polaris-go 版本
+`v1.8.1-0.20261225024342-65bb1dc0bee5`，该版本已包含
+polarismesh/polaris-go#306。
 真实服务联调见[监控示例](../../examples/monitoring/README.zh_CN.md)。

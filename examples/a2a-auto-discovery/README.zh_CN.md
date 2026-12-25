@@ -13,17 +13,18 @@ AgentCard 用于 A2A 调用。
 ## 构建
 
 真实 Polaris 目录集成放在 `polaris_agent_discovery` 构建标签后。根模块
-`go.mod` 依赖 `github.com/polarismesh/polaris-go v1.8.1-0.20261218025301-613b84bd24c4`，
-该版本包含 polarismesh/polaris-go#301，并暴露
-`NewAgentDiscoveryAPIByContext` 和 `model.WithAgentDiscoveryToken`。本示例只需要
-该官方版本；根模块为 polarismesh/polaris-go#306 的 v2 Push 兼容性临时替换该依赖，
-但 `integration/downstream-consumer` 不会继承该替换，继续验证直接依赖官方模块。
+`go.mod` 直接依赖官方 `github.com/polarismesh/polaris-go v1.8.1-0.20261225024342-65bb1dc0bee5`，
+该版本包含 polarismesh/polaris-go#301（Agent 发现）、#302（调用监控）、#305
+（Agent 目录本地缓存刷新）和 #306（v2 Push 兼容性），并暴露
+`NewAgentDiscoveryAPIByContext`。`model.WithAgentDiscoveryToken` 已弃用，传入
+调用级凭证会返回 `ErrCodeAPIInvalidArgument`。根模块和
+`integration/downstream-consumer` 均使用该官方版本，不使用 `replace`。
 
-下游启用 `polaris_agent_discovery` 时，必须依赖该官方版本或包含
-polarismesh/polaris-go#301 的更新版本：
+下游启用 `polaris_agent_discovery` 时，必须依赖包含 polarismesh/polaris-go#301
+的官方版本或更新版本：
 
 ```go
-require github.com/polarismesh/polaris-go v1.8.1-0.20261218025301-613b84bd24c4
+require github.com/polarismesh/polaris-go v1.8.1-0.20261225024342-65bb1dc0bee5
 ```
 
 `integration/downstream-consumer` 会在 CI 中验证直接依赖官方模块。
@@ -74,9 +75,13 @@ autoDiscovery:
 A2A 调用的耗时，并将单次 A2A 响应体限制为 4 MiB。适配器应用已校验的协议
 绑定、租户和链路头，并拒绝 HTTP 重定向。
 
-通过 `agent.WithCatalogToken(ctx, token)` 在运行 Context 上设置调用方凭证，
-也可在 `WithCatalogContext` 回调中设置。该入口的 outgoing gRPC metadata
-应省略 `x-polaris-token`。使用调用方凭证时，默认调用器要求提供
+内置 polaris-go Agent 目录使用 SDKContext 的 `global.serverConnector.token`
+鉴权（polarismesh/polaris-go#305）并使用 SDK 的本地目录缓存；需要调用方凭证时
+请在创建 SDKContext 或设置 `config.PolarisToken` 时配置该 token。
+`agent.WithCatalogToken(ctx, token)` 和 `WithCatalogContext` 用于自定义目录与
+`naming.ContextInstanceLister`；传给内置目录的 catalog token 必须省略或与
+SDKContext token 一致。该入口的 outgoing gRPC metadata 应省略
+`x-polaris-token`。使用调用方凭证时，默认调用器要求提供
 `naming.ContextInstanceLister`，由它调用 `agent.CatalogTokenFromContext(ctx)`
 读取本次实例查询的有效凭证。
 

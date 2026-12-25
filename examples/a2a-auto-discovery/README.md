@@ -16,19 +16,20 @@ the validated AgentCard used for the A2A call.
 
 The real Polaris catalog integration is behind the
 `polaris_agent_discovery` build tag. The root `go.mod` requires
-`github.com/polarismesh/polaris-go v1.8.1-0.20261218025301-613b84bd24c4`,
-which contains polarismesh/polaris-go#301 and exposes
-`NewAgentDiscoveryAPIByContext` and `model.WithAgentDiscoveryToken`. This
-example only needs that official revision. The root module temporarily replaces
-it for v2 Push compatibility in polarismesh/polaris-go#306, but
-`integration/downstream-consumer` does not inherit that replacement and
-continues to verify the direct official dependency.
+`github.com/polarismesh/polaris-go v1.8.1-0.20261225024342-65bb1dc0bee5`
+directly. That official revision contains polarismesh/polaris-go#301 (Agent
+discovery), #302 (call monitoring), #305 (Agent catalog cache refresh), and
+#306 (v2 Push compatibility), and exposes `NewAgentDiscoveryAPIByContext`.
+`model.WithAgentDiscoveryToken` is deprecated and passing a per-call credential
+returns `ErrCodeAPIInvalidArgument`. Both the root module and
+`integration/downstream-consumer` use that official revision without a
+`replace`.
 
-A consumer that enables `polaris_agent_discovery` must require that official
-revision or a newer one containing polarismesh/polaris-go#301:
+A consumer that enables `polaris_agent_discovery` must require an official
+revision containing polarismesh/polaris-go#301 or newer:
 
 ```go
-require github.com/polarismesh/polaris-go v1.8.1-0.20261218025301-613b84bd24c4
+require github.com/polarismesh/polaris-go v1.8.1-0.20261225024342-65bb1dc0bee5
 ```
 
 `integration/downstream-consumer` verifies the direct official dependency in CI.
@@ -83,11 +84,16 @@ fallback, and the complete instance resolution and A2A call, and limits one
 A2A response body to 4 MiB. The adapter applies the validated protocol binding,
 tenant, and chain headers and rejects HTTP redirects.
 
-Set a caller-specific token with `agent.WithCatalogToken(ctx, token)` on the run
-context or in `WithCatalogContext`. Keep `x-polaris-token` out of outgoing gRPC
-metadata at this entry point. For caller-specific credentials the default
-invoker requires a `naming.ContextInstanceLister` that reads the effective
-credential through `agent.CatalogTokenFromContext(ctx)`.
+The built-in polaris-go Agent catalog authenticates with the SDKContext
+`global.serverConnector.token` and uses the SDK local catalog cache
+(polarismesh/polaris-go#305); configure the caller token on the SDKContext or
+through `config.PolarisToken`. `agent.WithCatalogToken(ctx, token)` and
+`WithCatalogContext` serve custom catalogs and `naming.ContextInstanceLister`;
+a catalog token passed to the built-in catalog must be omitted or match the
+SDKContext token. Keep `x-polaris-token` out of outgoing gRPC metadata at this
+entry point. For caller-specific credentials the default invoker requires a
+`naming.ContextInstanceLister` that reads the effective credential through
+`agent.CatalogTokenFromContext(ctx)`.
 
 ## Dynamic SubAgents
 

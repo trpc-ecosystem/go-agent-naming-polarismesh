@@ -267,31 +267,31 @@ coordinator := llmagent.New(
 已校验 AgentCard。
 
 真实 Polaris 目录适配使用 `polaris_agent_discovery` 构建标签。当前分支依赖的
-官方 Polaris SDK 同时包含 Agent 发现（polarismesh/polaris-go#301）和调用监控
-（polarismesh/polaris-go#302），固定的 A2A 客户端版本提供调用完成回调。
-
-移除 v2 Push 批次语义开关的 Polaris SDK 改动由
-polarismesh/polaris-go#306 跟踪。在该 PR 合并前，本分支通过临时 `replace`
-在根模块固定 fork 提交。只有使用 v2 Push（`type: push` 且
-`reportVersion: 2`）的下游需要使用相同的临时 `replace`；Pull 或
-`reportVersion: 1` 的下游可以继续使用官方版本。A2A 0.2.x、v2 调用完成观测
-仍使用官方模块版本。
+官方 Polaris SDK 同时包含 Agent 发现（polarismesh/polaris-go#301）、调用监控
+（polarismesh/polaris-go#302）、Agent 目录本地缓存刷新
+（polarismesh/polaris-go#305），以及移除 v2 Push 批次语义开关的改动
+（polarismesh/polaris-go#306，已合入 main）。固定的 A2A 客户端版本提供调用
+完成回调。根模块直接依赖官方主分支版本，不使用 `replace`；使用 v2 Push
+（`type: push` 且 `reportVersion: 2`）的下游需要依赖包含 #306 的官方版本或
+更新版本。
 
 ```go
-replace github.com/polarismesh/polaris-go => github.com/peerless1024/polaris-go v0.0.0-20261223124412-6a07c8e6801f
-require github.com/polarismesh/polaris-go v1.8.1-0.20261218025301-613b84bd24c4
+require github.com/polarismesh/polaris-go v1.8.1-0.20261225024342-65bb1dc0bee5
 require trpc.group/trpc-go/trpc-a2a-go v0.2.6-0.20261222072737-6fc6f4694d08
 require trpc.group/trpc-go/trpc-a2a-go/v2 v2.0.0-alpha.3.0.20261222072755-7b424481427c
 ```
 
-`integration/downstream-consumer` 是独立模块，不会继承根模块的 `replace`，
-继续验证直接依赖官方 polaris-go。CI 会分别构建默认模式和
-`polaris_agent_discovery` 模式。目录查询可通过 `WithCatalogToken`
-在运行 Context 上设置调用凭证，也可以在
-`WithCatalogContext` 回调中设置。现有 `ConsumerAPI.GetInstances`
-没有 Context。调用方凭证需要 `naming.ContextInstanceLister` 通过
-`CatalogTokenFromContext` 获取并使用本次凭证。默认 lister 使用 SDKContext
-token。目录响应带有非 Agent 条目时，SDK 返回不支持 Agent 目录。
+`integration/downstream-consumer` 是独立模块，同样直接依赖上述官方版本，
+不使用 `replace`。CI 会分别构建默认模式和
+`polaris_agent_discovery` 模式。内置 polaris-go Agent 目录使用 SDKContext 的
+`global.serverConnector.token` 鉴权并走本地缓存（polarismesh/polaris-go#305）。
+`WithCatalogToken` / `WithCatalogContext` 仍可用于自定义目录和
+`naming.ContextInstanceLister`；传给内置 SDK 目录的 catalog token 必须省略或与
+SDKContext token 一致，否则返回 `ErrCodeAPIInvalidArgument`。现有
+`ConsumerAPI.GetInstances` 没有 Context，调用方凭证需要
+`naming.ContextInstanceLister` 通过 `CatalogTokenFromContext` 获取并使用本次
+凭证；默认 lister 使用 SDKContext token。目录响应带有非 Agent 条目时，SDK 返回
+不支持 Agent 目录。
 
 能够继续委派的接收端应安装带上游校验器的
 `server/a2a.WithChainContext`。完整用法见
@@ -460,11 +460,10 @@ New -> Prepare -> Serve -> 停止服务 -> Runtime.Close
 
 ## 开发
 
-A2A 调用完成观测和 MCP 请求方法 context 包含在 `require` 指定的官方上游版本中。
-polaris-go v2 Push 兼容性修复在 polarismesh/polaris-go#306 合并前，通过上方
-临时 `replace` 固定 fork 提交。只有使用 v2 Push 的下游应用需要相同的临时
-`replace`。#306 合并后，将 `require` 更新为新的官方版本并移除 `replace`，
-随后在根模块和 `integration/downstream-consumer` 中分别执行 `go mod tidy`，
+A2A 调用完成观测、MCP 请求方法 context 以及 polaris-go v2 Push 兼容性修复
+（polarismesh/polaris-go#306，已合入 main）都包含在 `require` 指定的官方上游
+版本中，根模块和 `integration/downstream-consumer` 均不使用 `replace`。
+更新依赖后分别在根模块和 `integration/downstream-consumer` 中执行 `go mod tidy`，
 并用 `go mod tidy -diff` 验证。Push 联调需同时使用支持该协议的 v2 网关。
 
 通用 naming 适配层固定为 `trpc-naming-polarismesh v1.1.0`，不使用本地路径 replace。

@@ -2,12 +2,10 @@ module trpc.group/trpc-go/trpc-agent-naming-polarismesh
 
 go 1.21
 
-replace github.com/polarismesh/polaris-go => github.com/peerless1024/polaris-go v0.0.0-20261223124412-6a07c8e6801f
-
 require (
 	github.com/google/uuid v1.6.0
 	github.com/mohae/deepcopy v0.0.0-20170929034955-c48cc78d4826
-	github.com/polarismesh/polaris-go v1.8.1-0.20261218025301-613b84bd24c4
+	github.com/polarismesh/polaris-go v1.8.1-0.20261225024342-65bb1dc0bee5
 	github.com/polarismesh/specification v1.9.0-RC1
 	github.com/prometheus/client_model v0.4.1-0.20230718164431-9a2bf3000d16
 	github.com/prometheus/common v0.44.0

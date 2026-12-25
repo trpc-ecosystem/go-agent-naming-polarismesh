@@ -20,17 +20,6 @@ import (
 
 type unavailableAgentCatalog struct{}
 
-type catalogTokenKey struct{}
-
-func withCatalogToken(ctx context.Context, token string) context.Context {
-	return context.WithValue(ctx, catalogTokenKey{}, token)
-}
-
-func catalogToken(ctx context.Context) (string, bool) {
-	token, ok := ctx.Value(catalogTokenKey{}).(string)
-	return token, ok
-}
-
 var _ AgentCatalog = unavailableAgentCatalog{}
 
 func newPolarisAgentCatalog(api.SDKContext) AgentCatalog {

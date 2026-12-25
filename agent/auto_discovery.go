@@ -148,8 +148,11 @@ type AgentInvoker interface {
 }
 
 // CatalogContextProvider attaches catalog metadata to ctx. Use WithCatalogToken
-// for per-call credentials. If it returns a separate context, only metadata,
-// the catalog token, and its deadline are carried into the original call.
+// for adapter-level catalog credentials consumed by custom catalogs and
+// context-aware instance listers. The built-in polaris-go catalog
+// authenticates with the SDKContext global.serverConnector.token. If the
+// provider returns a separate context, only metadata, the catalog token, and
+// its deadline are carried into the original call.
 type CatalogContextProvider func(ctx context.Context) (context.Context, error)
 
 // A2AClientOptionsFactory creates client options for one selected candidate.
@@ -205,7 +208,8 @@ func WithAutoDiscoveryInvoker(invoker AgentInvoker) AutoDiscoveryOption {
 	}
 }
 
-// WithCatalogContext attaches per-call catalog credentials.
+// WithCatalogContext attaches adapter-level catalog credentials for custom
+// catalogs and context-aware instance listers.
 func WithCatalogContext(provider CatalogContextProvider) AutoDiscoveryOption {
 	return func(options *autoDiscoveryOptions) {
 		options.catalogContext = provider

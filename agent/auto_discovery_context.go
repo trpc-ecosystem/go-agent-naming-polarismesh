@@ -34,9 +34,12 @@ func credentialForCatalog(ctx context.Context) catalogCredential {
 }
 
 // WithCatalogToken attaches a Polaris catalog credential from a trusted caller
-// to a run context. Supply a single token and leave x-polaris-token out of
-// outgoing gRPC metadata. The default invoker requires a ContextInstanceLister
-// for caller-specific credentials.
+// to a run context for custom catalogs and context-aware instance listers.
+// Supply a single token and leave x-polaris-token out of outgoing gRPC
+// metadata. The built-in polaris-go catalog authenticates with the SDKContext
+// global.serverConnector.token; a catalog token supplied to it must match that
+// SDKContext token. The default invoker requires a ContextInstanceLister for
+// caller-specific credentials.
 func WithCatalogToken(ctx context.Context, token string) context.Context {
 	return withCatalogToken(ctx, token)
 }
