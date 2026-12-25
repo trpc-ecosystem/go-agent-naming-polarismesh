@@ -24,17 +24,21 @@ import (
 
 type polarisAgentCatalog struct {
 	discovery polaris.AgentDiscoveryAPI
+	sdkToken  string
 }
 
 var _ AgentCatalog = (*polarisAgentCatalog)(nil)
 
-var (
-	withCatalogToken = model.WithAgentDiscoveryToken
-	catalogToken     = model.AgentDiscoveryTokenFromContext
-)
-
 func newPolarisAgentCatalog(sdkContext api.SDKContext) AgentCatalog {
-	return &polarisAgentCatalog{discovery: polaris.NewAgentDiscoveryAPIByContext(sdkContext)}
+	catalog := &polarisAgentCatalog{
+		discovery: polaris.NewAgentDiscoveryAPIByContext(sdkContext),
+	}
+	if sdkContext != nil {
+		if cfg := sdkContext.GetConfig(); cfg != nil {
+			catalog.sdkToken = strings.TrimSpace(cfg.GetGlobal().GetServerConnector().GetToken())
+		}
+	}
+	return catalog
 }
 
 func isAgentDiscoveryUnsupportedSDKError(err error) bool {
@@ -52,8 +56,10 @@ func (c *polarisAgentCatalog) DiscoverAgentServices(
 	if strings.TrimSpace(namespace) == "" {
 		return nil, errors.New("agent catalog namespace must not be empty")
 	}
-	if token, present := CatalogTokenFromContext(ctx); present {
-		ctx = model.WithAgentDiscoveryToken(ctx, token)
+	if token, present := CatalogTokenFromContext(ctx); present && token != c.sdkToken {
+		return nil, model.NewSDKError(model.ErrCodeAPIInvalidArgument, nil,
+			"Polaris Agent discovery authenticates with global.serverConnector.token; "+
+				"the catalog token must match the SDKContext token")
 	}
 	response, err := c.discovery.DiscoverAgentServices(
 		ctx, &model.DiscoverAgentServicesRequest{Namespace: namespace})

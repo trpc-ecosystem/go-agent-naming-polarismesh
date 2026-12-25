@@ -67,9 +67,11 @@ The `a2a-agentcard` example has no model dependency:
 ```
 
 The dynamic discovery coordinator requires the
-`polaris_agent_discovery` build tag. The module pins the tested
-`peerless1024/feat/list-agents` SDK revision in `go.mod`, so no local
-`go.work` is required:
+`polaris_agent_discovery` build tag. The module requires the official
+`github.com/polarismesh/polaris-go v1.8.1-0.20261225024342-65bb1dc0bee5`
+revision (including Agent discovery, call monitoring, and
+polarismesh/polaris-go#306). No `replace` is used and no local `go.work` is
+required:
 
 ```bash
 go run -tags=polaris_agent_discovery ./examples/a2a-auto-discovery/coordinator

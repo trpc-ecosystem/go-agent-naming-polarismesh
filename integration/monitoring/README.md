@@ -102,8 +102,9 @@ The cloud bundle requires:
 
 - `bash`, `curl`, `jq`, `awk`, `cmp`, and `ps`.
 - `unzip` when the bundle is a ZIP archive.
-- Network access to Polaris and a Polaris Pushgateway with idempotent v2 batch
-  and completion-minute semantics.
+- Network access to Polaris and a Pushgateway that accepts the existing v2
+  group paths with HTTP 200/202. Persistence, deduplication, and
+  completion-minute aggregation remain separate gateway-side checks.
 - No Go toolchain.
 
 The build machine requires:
@@ -263,14 +264,18 @@ For each real example call:
 | Bundle | Build command | Output | Entrypoint | What it verifies |
 | --- | --- | --- | --- | --- |
 | Monitoring bundle | `./integration/monitoring/build-materials.sh --target linux/amd64` | `integration/monitoring/.build/dist/go-agent-naming-monitoring-linux-amd64.zip` | `run-local-pull.sh`, `run-cloud-push.sh` | Pull metric content against real Polaris; whether a real gateway accepts v2 batches |
-| Repository integration bundle | `./integration/build-materials.sh --target=linux/amd64`, or `make -C integration package TARGET=linux/amd64` | `integration/dist/go-agent-naming-integration-linux-amd64-bin.zip` | `integration/verify_all.sh` | Self-contained monitoring regression `monitoring.test`; the full suite set against real Polaris |
+| Repository integration bundle | `./integration/build-materials.sh --target=linux/amd64`, or `make -C integration package TARGET=linux/amd64` | `integration/dist/go-agent-naming-integration-linux-amd64-bin.zip` | `integration/verify_all.sh` | Suites against real Polaris, `monitoring.test` regression, and real monitoring verification (Push by default; Pull/none optional) |
 
-The integration bundle only carries the test binaries and AgentCard
-provider/client under `integration/bin/<os>-<arch>/`. It does not contain
-`agent-provider`, `mcp-server`, `monitoring-caller`, `scenario-endpoints`,
-`scenario-caller`, or `push-relay`, so running `run-cloud-push.sh` from it
-fails with a missing binary. Use the monitoring bundle for real runs. The
-integration bundle is documented in the [parent README](../README.md).
+The integration bundle carries the test binaries, monitoring binaries
+(`agent-provider`, `mcp-server`, `monitoring-caller`, `scenario-endpoints`,
+`scenario-caller`, `push-relay`), and AgentCard provider/client under
+`integration/bin/<os>-<arch>/`. `integration/verify_all.sh` runs the suites and
+then real monitoring verification, defaulting to Push. Use
+`--monitoring-mode=pull` or `--monitoring-mode=none` to change that behavior;
+Push uses `--pushgateway-address`, then `POLARIS_PUSHGATEWAY_ADDRESS`, then
+`http://<POLARIS_SERVER>:9091`. The monitoring-only bundle remains available for
+focused monitoring runs at its root. The integration bundle is documented in
+the [parent README](../README.md).
 
 ### Building the Monitoring Bundle
 
@@ -345,10 +350,14 @@ The cloud host does not need a Go toolchain.
    bash integration/verify_all.sh --run-id=cloud-verify-01
    ```
 
-   Runs a2a, a2a-auto-discovery, mcp, skill, a2a-agentcard, monitoring, and
-   harness in order. The Polaris server must support Agent discovery. The
-   runner checks the package target and writes the aggregate log to
-   `integration/.logs/<run-id>.log`.
+   Runs a2a, a2a-auto-discovery, mcp, skill, a2a-agentcard, a2a-v0, monitoring,
+   and harness in order, then runs real monitoring verification
+   (`run-cloud-push.sh` by default). The Polaris server must support Agent
+   discovery. The runner checks the package target and writes the aggregate log
+   to `integration/.logs/<run-id>.log`. Monitoring invoked through
+   `verify_all.sh` uses `POLARIS_E2E_NAMESPACE` (default
+   `go-agent-naming-e2e`) via `--namespace`, not the standalone monitoring
+   default `go-agent-naming-examples`.
 
 3. **Real pull metric content** (monitoring bundle root):
 
@@ -406,8 +415,7 @@ The cloud host does not need a Go toolchain.
 The runner creates two Polaris services with a unique owner marker and starts
 the providers and the caller. Its loopback relay forwards the caller's actual
 v2 PUTs to the configured gateway. It records the original body and batch
-metadata in `push-receipts/` only after the gateway returns HTTP 200 or 202
-with `X-Polaris-Metrics-Accepted-Batch-ID` equal to the request batch ID.
+metadata in `push-receipts/` after the gateway returns HTTP 200 or 202.
 Duplicate batch IDs are recorded once. The raw records are retained for
 troubleshooting and are not parsed or asserted by the cloud runner.
 
@@ -418,9 +426,8 @@ PUT /metrics/job/polaris-client/callee_instance_type/agent
 PUT /metrics/job/polaris-client/callee_instance_type/mcp
 ```
 
-Each accepted response must be HTTP 200 or 202 with a matching durable batch
-receipt. A bare 200/202 from a standard Pushgateway is rejected. Optionally
-set `PUSHGATEWAY_TOKEN` to send a bearer token on forwarded PUTs.
+Each accepted response is HTTP 200 or 202. Optionally set `PUSHGATEWAY_TOKEN`
+to send a bearer token on forwarded PUTs.
 
 The cloud run passes after both acceptance markers exist:
 
@@ -430,8 +437,8 @@ push-mcp.accepted.json
 ```
 
 Each marker records the SDK context ID, batch ID, completion minute, gateway
-status, and matching gateway receipt. The runner does not validate the
-Prometheus body in the cloud environment.
+status, and an optional matching gateway receipt. The runner does not validate
+the Prometheus body in the cloud environment.
 
 Metric content is validated locally by `go test ./integration/monitoring`.
 `TestPushCallMetrics` parses the exact Prometheus text, checks all seven
@@ -469,8 +476,11 @@ gan-monitor-<run-id>-agent
 gan-monitor-<run-id>-mcp
 ```
 
-The namespace defaults to `go-agent-naming-examples`. The run ID defaults to
-the current timestamp and can be set with `--run-id`.
+When the monitoring scripts are run directly, the namespace defaults to
+`go-agent-naming-examples`. When invoked through `integration/verify_all.sh`,
+the runner passes `--namespace`, using `POLARIS_E2E_NAMESPACE` (default
+`go-agent-naming-e2e`), so monitoring shares the suite namespace. The run ID
+defaults to the current timestamp and can be set with `--run-id`.
 
 Each run records its confirmed service ownership and uses a unique MCP
 Contract version. Cleanup checks the owner marker again and targets only that
@@ -568,17 +578,18 @@ Confirm:
 - The group paths are reachable and the gateway accepts PUT requests.
 - The SDK can write to it without authentication, or an authenticated proxy is
   used.
-- The two v2 group paths return HTTP 200 or 202 with a matching
-  `X-Polaris-Metrics-Accepted-Batch-ID` after the first push interval.
+- The two v2 group paths return HTTP 200 or 202 after the first push interval.
 - Inspect `push-relay.log` for forwarding and HTTP errors.
 
-### Runner scripts fail inside the integration bundle
+### Runner scripts cannot find monitoring binaries
 
-The integration bundle does not contain the monitoring runner binaries.
-`run-local-pull.sh` and `run-cloud-push.sh` look for `--bin-dir`,
-`integration/monitoring/bin`, and `integration/monitoring/.build/bin` in that
-order, and build with Go when none exists. That fails on a cloud host without
-Go. Use the monitoring bundle for real runs.
+The integration and monitoring bundles include the monitoring binaries, but a
+source checkout must first run `make -C integration build` or
+`make -C integration build-monitoring`. `run-local-pull.sh` and
+`run-cloud-push.sh` look for `--bin-dir`, `integration/monitoring/bin`,
+`integration/bin/<os>-<arch>`, and `integration/monitoring/.build/bin`, and
+build with Go when none exists. On a cloud host without Go, use a matching
+platform bundle or pass `--bin-dir`.
 
 ## Related Documentation
 

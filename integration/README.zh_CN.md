@@ -19,6 +19,7 @@
 
 每个套件都说明拉起的进程、注册的服务、调用关系和验证方式：
 
+- [test.md](./test.md)（云端部署、全部用例清单与通过标准）
 - [a2a/test.zh_CN.md](./a2a/test.zh_CN.md)
 - [mcp/test.zh_CN.md](./mcp/test.zh_CN.md)
 - [skill/test.zh_CN.md](./skill/test.zh_CN.md)
@@ -53,6 +54,10 @@ LLM；`mcp` 直接通过适配层 Pool 调用 MCP 工具。因此整套测试不
 | `POLARIS_E2E_NAMESPACE` | 测试 namespace | `go-agent-naming-e2e` |
 | `POLARIS_E2E_RUN_ID` | 运行标识 | 时间戳 + 随机后缀 |
 | `POLARIS_E2E_TIMEOUT` | 单次操作超时 | `30s` |
+| `POLARIS_PUSHGATEWAY_ADDRESS` | Push 监控的 Pushgateway 地址 | `http://<POLARIS_SERVER>:9091` |
+| `PUSHGATEWAY_TOKEN` | 可选的 Pushgateway Bearer Token | 空 |
+| `POLARIS_MONITORING_MODE` | 监控验证模式：`push`、`pull` 或 `none` | `push` |
+| `POLARIS_MONITORING_SCENARIO` | 监控场景：`success` 或 `mixed` | `success` |
 
 北极星鉴权默认关闭，这类部署无需设置任何 token。只有目标服务端开启鉴权
 时才设置 `POLARIS_TOKEN`。`POLARIS_CONSOLE_TOKEN` 和
@@ -66,7 +71,7 @@ LLM；`mcp` 直接通过适配层 Pool 调用 MCP 工具。因此整套测试不
 go test -race -count=1 -v ./integration/monitoring
 ```
 
-运行前先构建全部 integration 套件和 AgentCard example：
+运行前先构建全部 integration 套件、AgentCard example 和监控二进制：
 
 ```bash
 make -C integration build
@@ -80,6 +85,11 @@ make -C integration build
 export POLARIS_SERVER=your-polaris-host
 bash integration/verify_all.sh
 ```
+
+`verify_all.sh` 先运行 integration 套件，再执行真实监控验证。监控默认使用
+Push 模式并默认推送到 `http://$POLARIS_SERVER:9091`；可以用
+`--pushgateway-address`/`POLARIS_PUSHGATEWAY_ADDRESS` 覆盖地址，用
+`--monitoring-mode=pull` 改为 Pull，或用 `--monitoring-mode=none` 跳过监控。
 
 只跑一个套件：
 
@@ -145,6 +155,9 @@ make -C integration build
 | `--run-id=id` | 设置 `POLARIS_E2E_RUN_ID` |
 | `--timeout=30s` | 设置单次操作超时 |
 | `--bin-dir=DIR` | 指定预编译二进制目录 |
+| `--monitoring-mode=push|pull|none` | 监控验证模式，默认 `push` |
+| `--monitoring-scenario=success|mixed` | 监控场景，默认 `success` |
+| `--pushgateway-address=URL` | Push 模式的 Pushgateway 地址，默认取 `POLARIS_PUSHGATEWAY_ADDRESS` 或 `http://<server>:9091` |
 | `-v` | 输出详细测试日志 |
 
 ## 云上部署包
@@ -163,8 +176,10 @@ make -C integration package TARGET=linux/amd64
 `integration/dist/go-agent-naming-integration-linux-amd64-bin-<YYYYMMDD-HHMMSS>.zip`
 （例如 `go-agent-naming-integration-linux-amd64-bin-20261222-114300.zip`），
 文件名带构建时间戳，重复打包不会覆盖旧包。包内包含全部 integration test
-可执行文件和 AgentCard provider/client，因此云端不需要安装 Go。目标 OS/CPU
-架构必须与云端一致；二进制使用 `CGO_ENABLED=0` 静态编译。
+可执行文件、监控二进制（`agent-provider`、`mcp-server`、`monitoring-caller`、
+`scenario-endpoints`、`scenario-caller`、`push-relay`）以及 AgentCard
+provider/client，因此云端不需要安装 Go。目标 OS/CPU 架构必须与云端一致；
+二进制使用 `CGO_ENABLED=0` 静态编译。
 
 压缩包包含 integration 目录、`PACKAGE-INFO.txt`、`Makefile`，以及：
 
@@ -177,6 +192,11 @@ make -C integration package TARGET=linux/amd64
 压缩包同时包含使用 `integration,polaris_agent_discovery` 和 `go.mod`
 固定 `polaris-go` 提交编译的 `a2a-auto-discovery.test`。
 
+`integration/verify_all.sh` 会先运行套件，再执行真实监控验证，默认使用 Push；
+传 `--monitoring-mode=pull` 改为 Pull，传 `--monitoring-mode=none` 跳过监控。
+Push 地址依次取 `--pushgateway-address`、`POLARIS_PUSHGATEWAY_ADDRESS`，最后
+回退到 `http://<POLARIS_SERVER>:9091`。
+
 云测试机需要 `bash`、`curl`、`jq` 和 `unzip`，并能访问目标北极星；不需要
 安装 Go。
 
@@ -186,7 +206,13 @@ make -C integration package TARGET=linux/amd64
 unzip go-agent-naming-integration-linux-amd64-bin-20261222-114300.zip  # 换成实际构建时间戳
 cd go-agent-naming-integration
 export POLARIS_SERVER=your-polaris-host
+# Pushgateway 不在 http://$POLARIS_SERVER:9091 时需要设置：
+export POLARIS_PUSHGATEWAY_ADDRESS=http://your-pushgateway:9091
 bash integration/verify_all.sh --run-id=cloud-verify-01
+
+# 监控模式示例：
+bash integration/verify_all.sh --run-id=cloud-verify-pull --monitoring-mode=pull
+bash integration/verify_all.sh --run-id=cloud-suites-only --monitoring-mode=none
 
 # 验证真实 polaris-go AgentDiscoveryAPI：
 bash integration/verify_auto_discovery.sh \
@@ -213,6 +239,9 @@ bash integration/cleanup.sh \
 会先列出预编译二进制中的测试，再为每个用例启动独立进程。每个用例在
 `integration/.logs/<run-id>/<suite>/<case>/` 中运行，其中 `log/` 保存该进程的
 stdout/stderr 和 Polaris SDK 日志，`polaris/` 保存已持久化的 LocalCache 数据。
+套件结束后默认通过 `integration/monitoring/run-cloud-push.sh` 执行真实监控验证
+（`--monitoring-mode=pull` 时使用 `run-local-pull.sh`），监控日志位于
+`integration/.logs/<run-id>-push` 或 `<run-id>-pull`。
 相互独立的 AgentCard 子测试也使用单独的 case 目录。子进程使用该 case
 `processes/` 下的独立目录，并各自拥有 `log/` 和 `polaris/`。
 

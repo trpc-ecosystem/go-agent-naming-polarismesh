@@ -19,6 +19,7 @@ import (
 
 	"github.com/polarismesh/polaris-go/api"
 	"github.com/polarismesh/polaris-go/pkg/config"
+	polarislog "github.com/polarismesh/polaris-go/pkg/log"
 	"github.com/polarismesh/polaris-go/pkg/model"
 	apimodel "github.com/polarismesh/specification/source/go/api/v1/model"
 	apiservice "github.com/polarismesh/specification/source/go/api/v1/service_manage"
@@ -82,9 +83,10 @@ func TestUnsupportedSDKErrorCanUseStaticFallback(t *testing.T) {
 
 type polarisCatalogTestServer struct {
 	apiservice.UnimplementedPolarisGRPCServer
+	expectedToken string
 }
 
-func (*polarisCatalogTestServer) Discover(stream apiservice.PolarisGRPC_DiscoverServer) error {
+func (s *polarisCatalogTestServer) Discover(stream apiservice.PolarisGRPC_DiscoverServer) error {
 	req, err := stream.Recv()
 	if err != nil {
 		return err
@@ -94,8 +96,12 @@ func (*polarisCatalogTestServer) Discover(stream apiservice.PolarisGRPC_Discover
 	}
 	headers, _ := metadata.FromIncomingContext(stream.Context())
 	tokens := headers.Get(catalogTokenHeader)
-	if len(tokens) != 1 || tokens[0] != "caller-token" {
-		return status.Error(codes.Unauthenticated, "expected one caller credential")
+	if s.expectedToken == "" {
+		if len(tokens) != 0 {
+			return status.Error(codes.Unauthenticated, "unexpected caller credential")
+		}
+	} else if len(tokens) != 1 || tokens[0] != s.expectedToken {
+		return status.Error(codes.Unauthenticated, "unexpected caller credential")
 	}
 	return stream.Send(&apiservice.DiscoverResponse{
 		Code: wrapperspb.UInt32(uint32(apimodel.Code_ExecuteSuccess)),
@@ -106,11 +112,11 @@ func (*polarisCatalogTestServer) Discover(stream apiservice.PolarisGRPC_Discover
 	})
 }
 
-func TestPolarisAgentCatalogUsesSDKCallerToken(t *testing.T) {
+func TestPolarisAgentCatalogUsesSDKContextToken(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	server := grpc.NewServer()
-	apiservice.RegisterPolarisGRPCServer(server, &polarisCatalogTestServer{})
+	apiservice.RegisterPolarisGRPCServer(server, &polarisCatalogTestServer{expectedToken: "sdk-token"})
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(func() {
 		server.Stop()
@@ -119,12 +125,38 @@ func TestPolarisAgentCatalogUsesSDKCallerToken(t *testing.T) {
 	cfg := config.NewDefaultConfiguration([]string{listener.Addr().String()})
 	cfg.GetGlobal().GetAPI().SetTimeout(2 * time.Second)
 	cfg.GetGlobal().GetServerConnector().SetToken("sdk-token")
+	cfg.GetConsumer().GetLocalCache().SetPersistEnable(false)
+	cfg.GetConsumer().GetLocalCache().SetPersistDir(t.TempDir())
+	cfg.GetConfigFile().GetLocalCache().SetPersistDir(t.TempDir())
+	previousLogger, ok := api.GetBaseLogger().(polarislog.DirLogger)
+	require.True(t, ok)
+	previousLogDir := previousLogger.GetLogDir()
+	t.Cleanup(func() { require.NoError(t, api.SetLoggersDir(previousLogDir)) })
+	require.NoError(t, api.SetLoggersDir(t.TempDir()))
 	sdk, err := api.InitContextByConfig(cfg)
 	require.NoError(t, err)
 	t.Cleanup(sdk.Destroy)
-	ctx := WithCatalogToken(context.Background(), "caller-token")
 	catalog := newPolarisAgentCatalog(sdk)
-	result, err := catalog.DiscoverAgentServices(ctx, "Production")
-	require.NoError(t, err)
-	require.Empty(t, result.Services)
+	for _, ctx := range []context.Context{
+		context.Background(),
+		WithCatalogToken(context.Background(), "sdk-token"),
+	} {
+		result, err := catalog.DiscoverAgentServices(ctx, "Production")
+		require.NoError(t, err)
+		require.NotNil(t, result)
+		require.Empty(t, result.Services)
+	}
+}
+
+func TestPolarisAgentCatalogRejectsMismatchedCatalogToken(t *testing.T) {
+	discovery := &fakePolarisAgentDiscovery{}
+	catalog := &polarisAgentCatalog{discovery: discovery, sdkToken: "sdk-token"}
+	ctx := WithCatalogToken(context.Background(), "caller-token")
+	_, err := catalog.DiscoverAgentServices(ctx, "Production")
+	require.Error(t, err)
+	var sdkError model.SDKError
+	require.ErrorAs(t, err, &sdkError)
+	require.Equal(t, model.ErrCodeAPIInvalidArgument, sdkError.ErrorCode())
+	require.Contains(t, err.Error(), "global.serverConnector.token")
+	require.Nil(t, discovery.request)
 }

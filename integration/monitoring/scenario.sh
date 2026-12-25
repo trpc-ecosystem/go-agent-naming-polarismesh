@@ -6,12 +6,16 @@
 # fast and slow successes, HTTP 403, HTTP 503, and an HTTP 200 MCP tool error.
 
 resolve_scenario_binaries() {
-    local candidate
+    local candidate integration_bin
+    integration_bin="$(monitoring_integration_bin_dir)"
     if [[ -n "${BIN_DIR}" ]]; then
         candidate="${BIN_DIR}"
     elif [[ -x "${MONITORING_SCRIPT_DIR}/bin/scenario-endpoints" &&
         -x "${MONITORING_SCRIPT_DIR}/bin/scenario-caller" ]]; then
         candidate="${MONITORING_SCRIPT_DIR}/bin"
+    elif [[ -x "${integration_bin}/scenario-endpoints" &&
+        -x "${integration_bin}/scenario-caller" ]]; then
+        candidate="${integration_bin}"
     else
         candidate="${MONITORING_SCRIPT_DIR}/.build/bin"
         mkdir -p "${candidate}"

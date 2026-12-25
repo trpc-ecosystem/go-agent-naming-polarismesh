@@ -267,25 +267,31 @@ coordinator := llmagent.New(
 已校验 AgentCard。
 
 真实 Polaris 目录适配使用 `polaris_agent_discovery` 构建标签。当前分支依赖的
-官方 Polaris SDK 同时包含 Agent 发现（polarismesh/polaris-go#301）和调用监控
-（polarismesh/polaris-go#302），固定的 A2A 客户端版本提供调用完成回调。
-
-Polaris SDK 以及 A2A 0.2.x、v2 调用完成观测均已进入官方模块，下游直接
-`require` 对应版本，无需主模块 `replace`。
+官方 Polaris SDK 同时包含 Agent 发现（polarismesh/polaris-go#301）、调用监控
+（polarismesh/polaris-go#302）、Agent 目录本地缓存刷新
+（polarismesh/polaris-go#305），以及移除 v2 Push 批次语义开关的改动
+（polarismesh/polaris-go#306，已合入 main）。固定的 A2A 客户端版本提供调用
+完成回调。根模块直接依赖官方主分支版本，不使用 `replace`；使用 v2 Push
+（`type: push` 且 `reportVersion: 2`）的下游需要依赖包含 #306 的官方版本或
+更新版本。
 
 ```go
-require github.com/polarismesh/polaris-go v1.8.1-0.20261218025301-613b84bd24c4
+require github.com/polarismesh/polaris-go v1.8.1-0.20261225024342-65bb1dc0bee5
 require trpc.group/trpc-go/trpc-a2a-go v0.2.6-0.20261222072737-6fc6f4694d08
 require trpc.group/trpc-go/trpc-a2a-go/v2 v2.0.0-alpha.3.0.20261222072755-7b424481427c
 ```
 
-`integration/downstream-consumer` 是一个独立模块，用于验证上述配置。
-CI 会分别构建默认模式和 `polaris_agent_discovery` 模式。目录查询可通过 `WithCatalogToken`
-在运行 Context 上设置调用凭证，也可以在
-`WithCatalogContext` 回调中设置。现有 `ConsumerAPI.GetInstances`
-没有 Context。调用方凭证需要 `naming.ContextInstanceLister` 通过
-`CatalogTokenFromContext` 获取并使用本次凭证。默认 lister 使用 SDKContext
-token。目录响应带有非 Agent 条目时，SDK 返回不支持 Agent 目录。
+`integration/downstream-consumer` 是独立模块，同样直接依赖上述官方版本，
+不使用 `replace`。CI 会分别构建默认模式和
+`polaris_agent_discovery` 模式。内置 polaris-go Agent 目录使用 SDKContext 的
+`global.serverConnector.token` 鉴权并走本地缓存（polarismesh/polaris-go#305）。
+`WithCatalogToken` / `WithCatalogContext` 仍可用于自定义目录和
+`naming.ContextInstanceLister`；传给内置 SDK 目录的 catalog token 必须省略或与
+SDKContext token 一致，否则返回 `ErrCodeAPIInvalidArgument`。现有
+`ConsumerAPI.GetInstances` 没有 Context，调用方凭证需要
+`naming.ContextInstanceLister` 通过 `CatalogTokenFromContext` 获取并使用本次
+凭证；默认 lister 使用 SDKContext token。目录响应带有非 Agent 条目时，SDK 返回
+不支持 Agent 目录。
 
 能够继续委派的接收端应安装带上游校验器的
 `server/a2a.WithChainContext`。完整用法见
@@ -413,12 +419,9 @@ SDKContext。各自的 `Close` 最多等一秒发送已接受的样本，超时�
 
 Push 模式下 MCP 和 Agent 分别使用
 `/metrics/job/polaris-client/callee_instance_type/{mcp,agent}` 路径。每个固定批次
-携带 v2 版本、SDKContextID、批次号和 UTC 完成分钟请求头。`reportVersion: 2` 的
-Push 必须配置 `pushGatewayBatchSemantics: true`，表示接收端会按
-`(SDKContextID, callee_instance_type, batch_id)` 幂等，并按完成分钟聚合。标准
-Pushgateway 的 PUT 会覆盖同分组，不满足该契约。云端验证转发器还要求返回匹配的
-`X-Polaris-Metrics-Accepted-Batch-ID`，只有 HTTP 200 或 202 会被拒绝。普通微服务、
-限流和熔断指标继续使用 v1 实例路径。
+携带 v2 版本、SDKContextID、批次号和 UTC 完成分钟请求头。SDK 将 HTTP 200 或 202
+视为接收成功。持久化、跨副本去重和 Barad 聚合由网关侧负责。普通微服务、限流和
+熔断指标继续使用 v1 实例路径。
 
 ## 北极星 API
 
@@ -457,11 +460,11 @@ New -> Prepare -> Serve -> 停止服务 -> Runtime.Close
 
 ## 开发
 
-A2A 调用完成观测、polaris-go v2 指标和 MCP 请求方法 context 均已包含在 `require`
-指定的官方上游版本中，无需远程 `replace`。下游应用使用本分支时直接依赖相同官方
-版本。联调尚未发布的修复时，在临时 `go.work` 中用 `use` 指定适配器，并对相关
-依赖使用 workspace `replace`，或通过 `-modfile` 使用带相同本地替换的适配器
-`go.mod` 副本。Push 联调需同时使用支持该协议的 v2 网关。
+A2A 调用完成观测、MCP 请求方法 context 以及 polaris-go v2 Push 兼容性修复
+（polarismesh/polaris-go#306，已合入 main）都包含在 `require` 指定的官方上游
+版本中，根模块和 `integration/downstream-consumer` 均不使用 `replace`。
+更新依赖后分别在根模块和 `integration/downstream-consumer` 中执行 `go mod tidy`，
+并用 `go mod tidy -diff` 验证。Push 联调需同时使用支持该协议的 v2 网关。
 
 通用 naming 适配层固定为 `trpc-naming-polarismesh v1.1.0`，不使用本地路径 replace。
 

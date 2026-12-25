@@ -185,6 +185,8 @@ fi
     printf 'target=%s\n' "${TARGET}"
     printf 'binary_dir=%s\n' "${binary_rel}"
     printf 'entrypoint=integration/verify_all.sh\n'
+    printf 'monitoring_mode_default=push\n'
+    printf 'monitoring_scenario_default=success\n'
     printf 'auto_discovery_entrypoint=integration/verify_auto_discovery.sh\n'
     printf 'auto_discovery_binary=%s/a2a-auto-discovery.test\n' "${binary_rel}"
     printf 'auto_discovery_tags=integration,polaris_agent_discovery\n'
@@ -212,6 +214,12 @@ required_files=(
     "${binary_rel}/harness.test"
     "${binary_rel}/agentcard-provider"
     "${binary_rel}/agentcard-client"
+    "${binary_rel}/agent-provider"
+    "${binary_rel}/mcp-server"
+    "${binary_rel}/monitoring-caller"
+    "${binary_rel}/scenario-endpoints"
+    "${binary_rel}/scenario-caller"
+    "${binary_rel}/push-relay"
 )
 for relative in "${required_files[@]}"; do
     [[ -f "${bundle_dir}/${relative}" ]] || die "package is missing ${relative}"
@@ -232,4 +240,4 @@ printf '[package] size: %s, files: %s\n' "${size}" "${file_count}"
 if [[ -n "${checksum}" ]]; then
     printf '[package] sha256: %s\n' "${checksum}"
 fi
-printf '[package] unpack on the cloud machine, run the suites, then use integration/pack-logs.sh\n'
+printf '[package] unpack on the cloud machine, run integration/verify_all.sh (monitoring defaults to push), then use integration/pack-logs.sh\n'

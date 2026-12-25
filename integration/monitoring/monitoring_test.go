@@ -305,7 +305,6 @@ func TestPushCallMetrics(t *testing.T) {
 					t.Error("Pushgateway test fixture ran out of capture space")
 				}
 			}
-			w.Header().Set("X-Polaris-Metrics-Accepted-Batch-ID", r.Header.Get("X-Polaris-Metrics-Batch-ID"))
 			w.WriteHeader(http.StatusAccepted)
 		default:
 			w.WriteHeader(http.StatusMethodNotAllowed)

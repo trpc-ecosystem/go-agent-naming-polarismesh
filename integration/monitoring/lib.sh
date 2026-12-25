@@ -76,6 +76,17 @@ die() {
     exit 1
 }
 
+monitoring_integration_bin_dir() {
+    local host_os host_arch
+    host_os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+    host_arch="$(uname -m)"
+    case "${host_arch}" in
+        x86_64|amd64) host_arch="amd64" ;;
+        arm64|aarch64) host_arch="arm64" ;;
+    esac
+    printf '%s/integration/bin/%s-%s' "${MONITORING_REPO_ROOT}" "${host_os}" "${host_arch}"
+}
+
 if [[ -f "${MONITORING_SCRIPT_DIR}/lib/cleanup_common.sh" ]]; then
     # shellcheck source=lib/cleanup_common.sh
     source "${MONITORING_SCRIPT_DIR}/lib/cleanup_common.sh"
@@ -415,17 +426,22 @@ write_state() {
 }
 
 resolve_binaries() {
-    local candidate
+    local candidate integration_bin
     if [[ "${SCENARIO}" == "mixed" ]]; then
         resolve_scenario_binaries
         return 0
     fi
+    integration_bin="$(monitoring_integration_bin_dir)"
     if [[ -n "${BIN_DIR}" ]]; then
         candidate="${BIN_DIR}"
     elif [[ -x "${MONITORING_SCRIPT_DIR}/bin/agent-provider" &&
         -x "${MONITORING_SCRIPT_DIR}/bin/mcp-server" &&
         -x "${MONITORING_SCRIPT_DIR}/bin/monitoring-caller" ]]; then
         candidate="${MONITORING_SCRIPT_DIR}/bin"
+    elif [[ -x "${integration_bin}/agent-provider" &&
+        -x "${integration_bin}/mcp-server" &&
+        -x "${integration_bin}/monitoring-caller" ]]; then
+        candidate="${integration_bin}"
     else
         candidate="${MONITORING_SCRIPT_DIR}/.build/bin"
         mkdir -p "${candidate}"
@@ -822,7 +838,6 @@ global:
       prometheus:
         type: push
         reportVersion: 2
-        pushGatewayBatchSemantics: true
         address: "\${POLARIS_PUSHGATEWAY_ADDRESS}"
         interval: ${METRICS_INTERVAL}
 EOF
@@ -1142,11 +1157,14 @@ poll_pull_metrics() {
 }
 
 start_push_relay() {
-    local bin_dir log_file="${RUN_DIR}/push-relay.log"
+    local bin_dir log_file="${RUN_DIR}/push-relay.log" integration_bin
+    integration_bin="$(monitoring_integration_bin_dir)"
     if [[ -n "${BIN_DIR}" ]]; then
         bin_dir="${BIN_DIR}"
-    elif [[ -d "${MONITORING_SCRIPT_DIR}/bin" ]]; then
+    elif [[ -x "${MONITORING_SCRIPT_DIR}/bin/push-relay" ]]; then
         bin_dir="${MONITORING_SCRIPT_DIR}/bin"
+    elif [[ -x "${integration_bin}/push-relay" ]]; then
+        bin_dir="${integration_bin}"
     else
         bin_dir="${MONITORING_SCRIPT_DIR}/.build/bin"
         mkdir -p "${bin_dir}"
@@ -1183,11 +1201,11 @@ poll_push_acceptance() {
                 jq -e '.callee_instance_type == "agent" and
                     (.gateway_status == 200 or .gateway_status == 202) and
                     .sdk_context_id != "" and .batch_id != "" and
-                    .gateway_receipt == .batch_id' "${agent_file}" &&
+                    .completed_minute > 0 and (.completed_minute % 60 == 0)' "${agent_file}" &&
                     jq -e '.callee_instance_type == "mcp" and
                     (.gateway_status == 200 or .gateway_status == 202) and
                     .sdk_context_id != "" and .batch_id != "" and
-                    .gateway_receipt == .batch_id' "${mcp_file}"
+                    .completed_minute > 0 and (.completed_minute % 60 == 0)' "${mcp_file}"
             } > "${last_error}" 2>&1; then
                 log_ok "Pushgateway accepted Agent and MCP batches"
                 return 0

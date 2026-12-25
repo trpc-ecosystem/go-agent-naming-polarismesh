@@ -5,7 +5,7 @@ go 1.21
 require (
 	github.com/google/uuid v1.6.0
 	github.com/mohae/deepcopy v0.0.0-20170929034955-c48cc78d4826
-	github.com/polarismesh/polaris-go v1.8.1-0.20261218025301-613b84bd24c4
+	github.com/polarismesh/polaris-go v1.8.1-0.20261225024342-65bb1dc0bee5
 	github.com/polarismesh/specification v1.9.0-RC1
 	github.com/prometheus/client_model v0.4.1-0.20230718164431-9a2bf3000d16
 	github.com/prometheus/common v0.44.0

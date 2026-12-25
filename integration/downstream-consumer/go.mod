@@ -44,7 +44,7 @@ require (
 	github.com/perimeterx/marshmallow v1.1.5 // indirect
 	github.com/pierrec/lz4/v4 v4.1.21 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
-	github.com/polarismesh/polaris-go v1.8.1-0.20261218025301-613b84bd24c4 // indirect
+	github.com/polarismesh/polaris-go v1.8.1-0.20261225024342-65bb1dc0bee5 // indirect
 	github.com/polarismesh/specification v1.9.0-RC1 // indirect
 	github.com/prometheus/client_golang v1.17.0 // indirect
 	github.com/prometheus/client_model v0.4.1-0.20230718164431-9a2bf3000d16 // indirect
