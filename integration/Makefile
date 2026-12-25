@@ -46,16 +46,16 @@ build: clean-bin
 	cd "$(ROOT_DIR)" && $(BUILD_ENV) $(GO) test -c -mod=readonly -tags=integration \
 		-trimpath -ldflags="$(LDFLAGS)" -o "$(BIN_DIR)/harness.test" ./integration/internal/harness
 	cd "$(ROOT_DIR)" && $(BUILD_ENV) $(GO) build -mod=readonly \
-		-trimpath -ldflags="$(LDFLAGS)" -o "$(BIN_DIR)/agentcard-provider" ./examples/a2a-agentcard/provider
-	cd "$(ROOT_DIR)" && $(BUILD_ENV) $(GO) build -mod=readonly \
 		-trimpath -ldflags="$(LDFLAGS)" -o "$(BIN_DIR)/agentcard-client" ./examples/a2a-agentcard/client
 	$(MAKE) build-monitoring
 
 .PHONY: build-monitoring
 build-monitoring:
 	mkdir -p "$(BIN_DIR)"
+	# agent-provider is the monitoring alias of the same example binary.
 	cd "$(ROOT_DIR)" && $(BUILD_ENV) $(GO) build -mod=readonly \
-		-trimpath -ldflags="$(LDFLAGS)" -o "$(BIN_DIR)/agent-provider" ./examples/a2a-agentcard/provider
+		-trimpath -ldflags="$(LDFLAGS)" -o "$(BIN_DIR)/agentcard-provider" ./examples/a2a-agentcard/provider
+	cp "$(BIN_DIR)/agentcard-provider" "$(BIN_DIR)/agent-provider"
 	cd "$(ROOT_DIR)" && $(BUILD_ENV) $(GO) build -mod=readonly \
 		-trimpath -ldflags="$(LDFLAGS)" -o "$(BIN_DIR)/mcp-server" ./examples/mcp/server
 	cd "$(ROOT_DIR)" && $(BUILD_ENV) $(GO) build -mod=readonly \

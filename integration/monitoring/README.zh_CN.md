@@ -330,7 +330,9 @@ command -v bash curl jq awk cmp ps
    依次执行 a2a、a2a-auto-discovery、mcp、skill、a2a-agentcard、a2a-v0、
    monitoring 和 harness，随后执行真实监控验证（默认调用
    `run-cloud-push.sh`）。目标北极星需支持 Agent 服务发现。脚本核对包的目标
-   平台，并将汇总日志写入 `integration/.logs/<run-id>.log`。
+   平台，并将汇总日志写入 `integration/.logs/<run-id>.log`。经
+   `verify_all.sh` 调用监控时使用 `POLARIS_E2E_NAMESPACE`（默认
+   `go-agent-naming-e2e`），而不是独立运行时的默认 `go-agent-naming-examples`。
 
 3. **真实 Pull 指标内容**（监控专用包根目录）：
 
@@ -439,8 +441,10 @@ gan-monitor-<run-id>-agent
 gan-monitor-<run-id>-mcp
 ```
 
-namespace 默认是 `go-agent-naming-examples`。run ID 默认使用当前时间戳，也可以通过
-`--run-id` 指定。
+直接调用监控脚本时 namespace 默认是 `go-agent-naming-examples`。经
+`integration/verify_all.sh` 调用时会显式传入 `--namespace`，使用
+`POLARIS_E2E_NAMESPACE`（默认 `go-agent-naming-e2e`），与集成套件共用同一个
+namespace。run ID 默认使用当前时间戳，也可以通过 `--run-id` 指定。
 
 每次运行记录已确认的服务归属，并为 MCP Contract 使用该次运行独立的版本号。
 清理前重新核对归属标记，仅处理该次运行的 Contract 版本。

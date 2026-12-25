@@ -74,9 +74,11 @@ integration/dist/go-agent-naming-integration-<os>-<arch>-bin-<YYYYMMDD-HHMMSS>.z
 
 `PACKAGE-INFO.txt` 记录 `format`、`built_at`、`git_branch`、`git_commit`、
 `git_dirty`、`execution=binary`、`target`、`binary_dir`、
-`monitoring_mode_default=push`、`monitoring_scenario_default=success`、
-`monitoring_binary_dir` 以及自动发现运行器使用的二进制和标签。脚本不会写入
-Token 或带凭据的地址。
+`monitoring_mode_default=push`、`monitoring_scenario_default=success` 以及
+自动发现运行器使用的二进制和标签。其中两个 `monitoring_*_default` 字段仅供
+人工核对与排障，`verify_all.sh` 不读取它们；实际默认值在 `verify_all.sh` 中，
+可用环境变量或命令行参数覆盖。监控二进制与其它二进制位于同一个
+`binary_dir`。脚本不会写入 Token 或带凭据的地址。
 
 上传并解压：
 
@@ -299,6 +301,10 @@ Skill，并在 `t.Cleanup` 中删除自己创建的资源；共享 namespace 保
 | a2a-agentcard | `gan-e2e-<run-id>-agent-a`、`-agent-b`、`-agentcard-10`、`-agentcard-03`、`-agentcard-noserve` |
 | a2a-v0 | `gan-e2e-<run-id>-a2a-v0` |
 | 真实监控 | `gan-monitor-<run-id>-agent`、`gan-monitor-<run-id>-mcp` 及该轮独占版本的 MCP Contract |
+
+经 `verify_all.sh` 调用监控时，`--namespace` 取 `POLARIS_E2E_NAMESPACE`（默认
+`go-agent-naming-e2e`），与集成套件共用 namespace；独立运行监控脚本时默认
+`go-agent-naming-examples`。
 
 普通服务在创建时写入归属 metadata：
 `examples.owner=trpc-agent-naming-polarismesh-e2e` 与

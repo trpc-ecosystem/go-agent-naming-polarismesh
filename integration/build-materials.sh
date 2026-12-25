@@ -187,7 +187,6 @@ fi
     printf 'entrypoint=integration/verify_all.sh\n'
     printf 'monitoring_mode_default=push\n'
     printf 'monitoring_scenario_default=success\n'
-    printf 'monitoring_binary_dir=%s\n' "${binary_rel}"
     printf 'auto_discovery_entrypoint=integration/verify_auto_discovery.sh\n'
     printf 'auto_discovery_binary=%s/a2a-auto-discovery.test\n' "${binary_rel}"
     printf 'auto_discovery_tags=integration,polaris_agent_discovery\n'

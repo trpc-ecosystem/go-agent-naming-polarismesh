@@ -354,7 +354,10 @@ The cloud host does not need a Go toolchain.
    and harness in order, then runs real monitoring verification
    (`run-cloud-push.sh` by default). The Polaris server must support Agent
    discovery. The runner checks the package target and writes the aggregate log
-   to `integration/.logs/<run-id>.log`.
+   to `integration/.logs/<run-id>.log`. Monitoring invoked through
+   `verify_all.sh` uses `POLARIS_E2E_NAMESPACE` (default
+   `go-agent-naming-e2e`) via `--namespace`, not the standalone monitoring
+   default `go-agent-naming-examples`.
 
 3. **Real pull metric content** (monitoring bundle root):
 
@@ -473,8 +476,11 @@ gan-monitor-<run-id>-agent
 gan-monitor-<run-id>-mcp
 ```
 
-The namespace defaults to `go-agent-naming-examples`. The run ID defaults to
-the current timestamp and can be set with `--run-id`.
+When the monitoring scripts are run directly, the namespace defaults to
+`go-agent-naming-examples`. When invoked through `integration/verify_all.sh`,
+the runner passes `--namespace`, using `POLARIS_E2E_NAMESPACE` (default
+`go-agent-naming-e2e`), so monitoring shares the suite namespace. The run ID
+defaults to the current timestamp and can be set with `--run-id`.
 
 Each run records its confirmed service ownership and uses a unique MCP
 Contract version. Cleanup checks the owner marker again and targets only that
